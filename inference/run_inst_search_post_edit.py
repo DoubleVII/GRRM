@@ -11,7 +11,7 @@ def predict(records: list[dict], model_path: str, *,
             temperature: float = 0.6, top_p: float = 1.0, max_tokens: int = 4096,
             enable_thinking: bool = False,
             search_service_url: str = "http://127.0.0.1:8080", timeout: float = 0,
-            trust_env: bool = True, max_response_chars: int = 24000, retry: int = 0) -> list[dict]:
+            trust_env: bool = False, max_response_chars: int = 24000, retry: int = 0) -> list[dict]:
     """Predict in input order using a running model server, retrying failed rollouts when requested.
 
     Use data.run_inst_search_post_edit to manage a temporary local vLLM server.

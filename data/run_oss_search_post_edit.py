@@ -29,7 +29,7 @@ def main(
     temperature: float = 0.6,
     top_p: float = 1.0,
     reasoning_effort: str = "medium",
-    trust_env: bool = True,
+    trust_env: bool = False,
     timeout: float = 0,
     vllm_kwargs: dict | None = None,
     serve_port: int = 0,

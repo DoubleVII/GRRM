@@ -1,0 +1,54 @@
+"""Prompts shared by data preparation and inference; references never enter prompts."""
+
+import json
+
+from utils.search_post_edit_protocol import VERSION, validate_budget
+
+from inference.search_post_edit_prompts import TASK_INSTRUCTIONS
+
+SYSTEM_PROMPT = TASK_INSTRUCTIONS + """You are an instruct model: explicitly analyze before acting. Every assistant turn MUST
+start with # Analysis followed by a detailed assessment. Before a native tool call, identify the uncertain meaning and what evidence
+is needed, then emit the actual translation_search_batch call. Stop and wait for its real
+response. After search, analyze the relevance of the evidence, whether it supports a
+correction, and the remaining search budget before acting again.
+When finishing, use exactly this envelope:
+# Analysis
+Brief assessment of the candidate and available evidence.
+# Final JSON
+```json
+{"translation":"complete final translation"}
+```
+The translation field contains only the entire target-language translation.
+"""
+
+EXPLANATION_GUIDANCE = (
+    " Any span explanation is an unreliable hypothesis: verify against\n"
+    "the source and search evidence, and prefer reliable search evidence over its claims."
+)
+
+
+def build_system_prompt(*, include_explanation=True):
+    if include_explanation:
+        return SYSTEM_PROMPT.replace(
+            "errors, not proven errors.", "errors, not proven errors." + EXPLANATION_GUIDANCE
+        )
+    return SYSTEM_PROMPT
+
+
+def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True):
+    validate_budget(max_search_rounds)
+    visible = []
+    for index, span in enumerate(spans):
+        entry = {"span_id": index, "source_span": span["source_span"]}
+        if include_explanation and span.get("explanation"):
+            entry["explanation"] = span["explanation"]
+        visible.append(entry)
+    data = {key: item[key] for key in ("src_text", "candidate", "src_lang", "trg_lang")}
+    data.update(spans=visible, max_search_rounds=max_search_rounds)
+    return [
+        {"role": "system", "content": build_system_prompt(include_explanation=include_explanation)},
+        {"role": "user", "content": json.dumps(data, ensure_ascii=False, allow_nan=False)},
+    ]
+
+
+PROMPT_VERSION = VERSION + "-pilot-analysis"

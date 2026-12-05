@@ -135,10 +135,7 @@ def main(input_file: str, output_path: str, model_path: str = 'gpt-oss-20b',
             owners.setdefault(key, []).append((row, run_index))
     with ExitStack() as stack:
         cache = stack.enter_context(TaskCache(cache_dir, 'sqm', cache_namespace)) if cache_dir else None
-        if plan_only:
-            hits = {key: cache.get(key) for key in tasks if cache.get(key)} if cache else {}
-        else:
-            hits = cache.reserve(tasks) if cache else {}
+        hits = cache.get_many(tasks) if cache else {}
         missing = [key for key in tasks if key not in hits]
         audit = dict(samples=len(pending), runs=runs, required_runs=len(pending)*runs,
                      unique_runs=len(tasks), cached_runs=len(hits), pending_runs=len(missing))
@@ -146,6 +143,10 @@ def main(input_file: str, output_path: str, model_path: str = 'gpt-oss-20b',
             write_json(str(target) + '.manifest.json', audit)
             print(audit, flush=True)
             return audit
+        cache_writes = {}
+        if cache:
+            # Flush once on normal completion or while unwinding an exception.
+            stack.callback(cache.save_many, cache_writes, str(target))
         values = {key: dict(value['payload'], cache_source=value['source']) for key, value in hits.items()}
         if missing:
             print(f'OSS SQM: {len(pending)} samples × {runs} runs; {len(missing)} pending tasks', flush=True)
@@ -158,7 +159,7 @@ def main(input_file: str, output_path: str, model_path: str = 'gpt-oss-20b',
                     value['score'] = None
                 values[key] = value
                 if cache and value['status'] == 'ok':
-                    cache.save(key, value, str(target))
+                    cache_writes[key] = value
             try:
                 from inference import run_oss_SQM as sqm
                 model = None if base_url is not None else sqm.init_oss_model(model_path, **(vllm_kwargs or {}))
@@ -180,7 +181,7 @@ def main(input_file: str, output_path: str, model_path: str = 'gpt-oss-20b',
                             entry['attempts'] = result['attempts'][index]
                         completed(index, entry)
             except Exception as exc:
-                # Preserve completed runs and cache writes if another request fails.
+                # Retain completed runs for the final cache flush if a request fails.
                 for index, key in enumerate(missing):
                     if key not in values:
                         values[key] = dict(run_index=owners[key][0][1], status='failed', score=None,

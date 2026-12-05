@@ -1,7 +1,6 @@
 import copy
 import json
 import multiprocessing
-import time
 from pathlib import Path
 
 import pandas as pd
@@ -221,24 +220,40 @@ def test_cache_directory_layout_and_independent_roots(tmp_path):
 
 
 
-def _cache_worker(directory, count_path):
+def _cache_worker(directory, barrier, worker):
     with TaskCache(directory, 'test') as cache:
-        hits = cache.reserve(['abc'])
-        if 'abc' not in hits:
-            with open(count_path, 'a') as file:
-                file.write('generated\n')
-            time.sleep(0.05)
-            cache.save('abc', {'value': 1}, 'test')
+        # Both processes must reach inference before either writes a result.
+        # Keeping a namespace lock during inference would break this barrier.
+        assert cache.reserve(['abc', worker]) == {}
+        barrier.wait(timeout=10)
+        cache.save_many({'abc': {'value': worker}, worker: {'value': worker}}, worker)
 
 
 def test_cache_file_lock_and_early_save_survives_exception(tmp_path):
-    processes = [multiprocessing.get_context('spawn').Process(target=_cache_worker, args=(str(tmp_path/'cache'), str(tmp_path/'count'))) for _ in range(2)]
+    ctx = multiprocessing.get_context('spawn')
+    barrier = ctx.Barrier(2)
+    processes = [ctx.Process(target=_cache_worker, args=(str(tmp_path/'cache'), barrier, worker))
+                 for worker in ('worker1', 'worker2')]
     for p in processes:
         p.start()
-    for p in processes:
-        p.join(5)
-        assert p.exitcode == 0
-    assert (tmp_path/'count').read_text().splitlines() == ['generated']
+    try:
+        for p in processes:
+            p.join(20)
+            assert p.exitcode == 0
+    finally:
+        for p in processes:
+            if p.is_alive():
+                p.terminate()
+                p.join()
+    with TaskCache(tmp_path/'cache', 'test') as cache:
+        winner = cache.get('abc')
+        assert winner['payload']['value'] in ('worker1', 'worker2')
+        assert winner['source'] == winner['payload']['value']
+        # A stale startup snapshot must not overwrite an existing success.
+        cache.save('abc', {'value': 'late'}, 'late')
+        assert cache.get('abc') == winner
+        for worker in ('worker1', 'worker2'):
+            assert cache.get(worker)['payload']['value'] == worker
     with pytest.raises(RuntimeError):
         with TaskCache(tmp_path/'cache', 'test') as cache:
             cache.reserve(['persist'])
@@ -246,6 +261,73 @@ def test_cache_file_lock_and_early_save_survives_exception(tmp_path):
             raise RuntimeError('interrupted')
     with TaskCache(tmp_path/'cache', 'test') as cache:
         assert cache.get('persist')['payload']['value'] == 2
+
+
+def test_cache_snapshot_does_not_create_directory_or_lock(tmp_path):
+    with TaskCache(tmp_path/'cache', 'test') as cache:
+        assert cache.get_many(['missing']) == {}
+        assert not cache.root.exists()
+
+
+@pytest.mark.parametrize('kind', ['post_edit', 'sqm'])
+def test_entrypoints_flush_cache_once_after_inference(tmp_path, monkeypatch, kind):
+    if kind == 'post_edit':
+        args = editor_input(tmp_path)
+        mock_editor(monkeypatch)
+        module, function, entrypoint = editor, 'predict', editor.main
+    else:
+        args = score_input(tmp_path)
+        mock_judge(monkeypatch)
+        module, function, entrypoint = sqm, 'func_call', scorer.main
+    original = getattr(module, function)
+    def infer(*a, **kw):
+        result = original(*a, **kw)
+        # Even after all completion callbacks, no cache I/O has happened.
+        assert not Path(args['cache_dir']).exists()
+        return result
+    monkeypatch.setattr(module, function, infer)
+    batches = []
+    save_many = TaskCache.save_many
+    def flush(cache, entries, source):
+        batches.append(len(entries))
+        return save_many(cache, entries, source)
+    monkeypatch.setattr(TaskCache, 'save_many', flush)
+    entrypoint(**args, output_path=str(tmp_path/'output.jsonl'))
+    assert batches == [1 if kind == 'post_edit' else 4]
+    assert len(list(Path(args['cache_dir']).rglob('*.json'))) == batches[0]
+
+
+def test_batch_save_uses_one_lock_and_preserves_existing_entries(tmp_path, monkeypatch):
+    import fcntl
+    with TaskCache(tmp_path/'cache', 'test') as cache:
+        cache.save('existing', {'value': 1}, 'original')
+        operations = []
+        flock = fcntl.flock
+        def lock(file, operation):
+            operations.append(operation)
+            return flock(file, operation)
+        monkeypatch.setattr(fcntl, 'flock', lock)
+        cache.save_many({'existing': {'value': 99}, 'new1': {'value': 2}, 'new2': {'value': 3}}, 'batch')
+        assert operations == [fcntl.LOCK_EX, fcntl.LOCK_UN]
+        assert cache.get('existing')['payload']['value'] == 1
+        assert cache.get('existing')['source'] == 'original'
+        assert cache.get('new1')['payload']['value'] == 2
+        assert cache.get('new2')['payload']['value'] == 3
+
+
+def test_editor_flushes_completed_results_on_exception(tmp_path, monkeypatch):
+    args = editor_input(tmp_path)
+    mock_editor(monkeypatch)
+    original = editor.predict
+    def fail(*a, **kw):
+        original(*a, **kw)
+        raise RuntimeError('interrupted')
+    monkeypatch.setattr(editor, 'predict', fail)
+    with pytest.raises(RuntimeError, match='interrupted'):
+        editor.main(**args, output_path=str(tmp_path/'failed.jsonl'))
+    monkeypatch.setattr(editor, 'predict', lambda *a, **kw: pytest.fail('Generation called'))
+    result = editor.main(**args, output_path=str(tmp_path/'recovered.jsonl'))
+    assert result[0]['cache']['hit'] is True
 
 
 

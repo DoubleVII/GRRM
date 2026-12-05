@@ -1,9 +1,8 @@
-"""Successful task caches with process-safe reservations and atomic result writes."""
+"""Successful task caches with lock-free reads and short, atomic result writes."""
 import copy
 import fcntl
 import json
 import math
-from contextlib import ExitStack
 from pathlib import Path
 
 from utils.candidate_error_protocol import digest, write_json
@@ -15,14 +14,12 @@ class TaskCache:
         self.root = Path(directory) / digest(namespace)
         self.namespace = namespace
         self.kind = kind
-        self.stack = ExitStack()
-        self.locks = {}
 
     def __enter__(self):
         return self
 
     def __exit__(self, *args):
-        return self.stack.__exit__(*args)
+        return False
 
     def path(self, key):
         return self.root / key[:2] / (key + '.json')
@@ -45,38 +42,37 @@ class TaskCache:
             raise ValueError(f'Invalid successful SQM cache: {path}')
         return value
 
+    def get_many(self, keys):
+        """Read a snapshot without locking or reserving missing tasks."""
+        return {key: value for key in keys if (value := self.get(key)) is not None}
+
     def reserve(self, keys):
-        """Reserve missing tasks under one directory/namespace lock.
-
-        A single lock avoids one open descriptor per run on large datasets.
-        Cached reads are lock-free; concurrent writers recheck after acquisition.
-        """
-        keys = set(keys)
-        hits = {key: value for key in keys if (value := self.get(key)) is not None}
-        if len(hits) == len(keys):
-            return hits
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.reservation = self.stack.enter_context((self.root / '.reservation.lock').open('a'))
-        fcntl.flock(self.reservation, fcntl.LOCK_EX)
-        hits = {key: value for key in keys if (value := self.get(key)) is not None}
-        self.locks = {key: True for key in keys if key not in hits}
-        if not self.locks:
-            fcntl.flock(self.reservation, fcntl.LOCK_UN)
-        return hits
-
-    def release(self, key):
-        self.locks.pop(key, None)
-        if not self.locks and hasattr(self, 'reservation'):
-            fcntl.flock(self.reservation, fcntl.LOCK_UN)
+        """Compatibility alias; missing tasks are no longer reserved."""
+        return self.get_many(keys)
 
     def save(self, key, payload, source):
-        if key not in self.locks:
-            raise ValueError('Cache writes require a reservation')
-        try:
-            if self.get(key) is None:
-                write_json(self.path(key), dict(key=key, namespace=self.namespace, payload=payload, source=source))
-        finally:
-            self.release(key)
+        """Immediately save one entry, keeping the first success."""
+        self.save_many({key: payload}, source)
+
+    def save_many(self, entries, source):
+        """Recheck and write a batch under one lock, keeping first successes.
+
+        Lock the read and write together so concurrent completions cannot
+        overwrite each other. Use a fresh descriptor per call, including when
+        callbacks run concurrently in threads. Retain the existing lock path
+        to coordinate with older processes using this cache.
+        """
+        if not entries:
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        with (self.root / '.reservation.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                for key, payload in entries.items():
+                    if self.get(key) is None:
+                        write_json(self.path(key), dict(key=key, namespace=self.namespace, payload=payload, source=source))
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
 
 
 def generation_config(model_name, *, temperature, top_p, max_tokens, retry,

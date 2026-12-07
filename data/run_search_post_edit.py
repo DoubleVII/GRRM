@@ -106,10 +106,7 @@ def main(input_file: str | None = None, output_path: str | None = None,
     saved = []
     with ExitStack() as stack:
         cache = stack.enter_context(TaskCache(cache_dir, 'post_edit', cache_namespace)) if cache_dir else None
-        if plan_only:
-            hits = {k: cache.get(k) for k in tasks if cache.get(k) is not None} if cache else {}
-        else:
-            hits = cache.reserve(tasks) if cache else {}
+        hits = cache.get_many(tasks) if cache else {}
         missing = [key for key in tasks if key not in hits]
         audit = dict(tasks=len(manifests), unique_tasks=len(tasks), cached_unique_tasks=len(hits),
             new_unique_tasks=len(missing), within_run_duplicates=len(manifests)-len(tasks),
@@ -118,6 +115,10 @@ def main(input_file: str | None = None, output_path: str | None = None,
         print(json.dumps({k: v for k, v in audit.items() if k not in ('manifest', 'config')}), flush=True)
         if plan_only:
             return audit
+        cache_writes = {}
+        if cache:
+            # Flush once on normal completion or while unwinding an exception.
+            stack.callback(cache.save_many, cache_writes, str(target))
         server = nullcontext(base_url) if base_url is not None or not missing else local_model_server(
             model_path, vllm_kwargs=vllm_kwargs, port=serve_port, startup_timeout=serve_startup_timeout,
             log_path=serve_log_path or str(target) + '.serve.log')
@@ -126,13 +127,13 @@ def main(input_file: str | None = None, output_path: str | None = None,
             key = missing[index]
             resolved[key] = result
             if cache and result['status'] == 'ok':
-                cache.save(key, dict(result=result, task=tasks[key]), str(target))
+                cache_writes[key] = dict(result=result, task=tasks[key])
         with server as endpoint:
             fresh = predict([representatives[k] for k in missing], model_path, base_url=endpoint, workers=workers,
                 search_service_url=search_service_url, timeout=timeout, trust_env=normalize_bool(trust_env),
                 max_tokens=max_tokens, temperature=temperature, top_p=top_p, think_tag=think_tag,
                 max_response_chars=max_response_chars, retry=retry, result_callback=completed) if missing else []
-        # Callbacks persist successes immediately; this pass also supports simple mock predictors.
+        # Callbacks collect successes; this pass also supports simple mock predictors.
         for index, result in enumerate(fresh):
             key = missing[index]
             if key not in resolved:

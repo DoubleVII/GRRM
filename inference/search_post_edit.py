@@ -8,17 +8,21 @@ from contextlib import AsyncExitStack
 
 import httpx
 from tqdm import tqdm
-
-from utils.oss_search_post_edit_protocol import parse_turn as parse_oss_turn
 from utils.fit_search_post_edit_protocol import (
     build_tools as build_fit_tools,
+)
+from utils.fit_search_post_edit_protocol import (
     normalize_turn as normalize_fit_turn,
 )
+from utils.oss_search_post_edit_protocol import parse_turn as parse_oss_turn
 from utils.search_post_edit_protocol import (
     TOOL_SCHEMA,
+    EvidenceBudgetError,
     ProtocolError,
     compact_evidence,
+    evidence_config,
     parse_turn,
+    tool_error,
     validate_budget,
     validate_queries,
 )
@@ -34,11 +38,22 @@ async def post_edit_one(
     temperature=0.6,
     top_p=1.0,
     enable_thinking=False,
-    max_response_chars=24000,
+    max_response_chars=None,
+    tokenizer=None,
+    tokenizer_path=None,
+    field_token_limits=None,
+    max_tool_response_tokens=8192,
+    compress_url_and_score=True,
     backend="inst",
     reasoning_effort="medium",
     think_tag="think",
 ):
+    if max_response_chars is not None:
+        raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
+    compression = evidence_config(dict(field_token_limits=field_token_limits,
+        max_tool_response_tokens=max_tool_response_tokens, compress_url_and_score=compress_url_and_score))
+    if tokenizer is None:
+        tokenizer = await asyncio.to_thread(load_evidence_tokenizer, tokenizer_path or model_path)
     extra = record["extra_info"]
     rounds = calls = 0
     trace = []
@@ -56,6 +71,8 @@ async def post_edit_one(
         "translation": None,
         "termination_reason": "invalid_output",
         "error": "",
+        "recovery_reason": "",
+        "recovery_error": "",
         "trace": trace,
         "extra_info": extra,
     }
@@ -74,7 +91,7 @@ async def post_edit_one(
                 body["chat_template_kwargs"] = {
                     "enable_thinking": True if backend == "fit" else enable_thinking}
             if span_count and max_rounds:
-                body.update(tools=[schema], tool_choice="auto")
+                body.update(tools=[schema], tool_choice="none" if output["recovery_reason"] else "auto")
             try:
                 response = await model_client.post("chat/completions", json=body)
                 response.raise_for_status()
@@ -111,33 +128,60 @@ async def post_edit_one(
                 if action == "finish":
                     output.update(status="ok", translation=value, termination_reason="finished")
                     break
-                if rounds >= max_rounds:
-                    raise ProtocolError("search_round_budget_exhausted")
-                queries = validate_queries(value, span_count)
                 native_calls = message.get("tool_calls")
                 if not native_calls or not isinstance(native_calls[0].get("id"), str):
                     raise ProtocolError("missing_native_tool_call_id")
             except ProtocolError as exc:
                 output.update(termination_reason="invalid_output", error=str(exc))
                 break
-            rounds += 1
-            calls += len(queries["queries"])
-            try:
-                response = await search_client.post("/v1/search/batch", json=queries)
-                response.raise_for_status()
-                evidence, metadata = compact_evidence(
-                    response.json(),
-                    [q["span_id"] for q in queries["queries"]],
-                    max_response_chars,
-                )
-            except (httpx.HTTPError, ValueError) as exc:
-                output.update(termination_reason="search_failed", error=_request_error(exc))
+            if output["recovery_reason"]:
+                output.update(termination_reason=output["recovery_reason"], error=output["recovery_error"])
                 break
-            evidence["search_rounds_remaining"] = max_rounds - rounds
+            metadata = []
+            queries = None
+            try:
+                if rounds >= max_rounds:
+                    raise ProtocolError("search_round_budget_exhausted")
+                queries = validate_queries(value, span_count)
+            except ProtocolError as exc:
+                output.update(recovery_reason="invalid_output", recovery_error=str(exc))
+                evidence = tool_error(str(exc))
+            else:
+                rounds += 1
+                calls += len(queries["queries"])
+                try:
+                    response = await search_client.post("/v1/search/batch", json=queries)
+                    response.raise_for_status()
+                    payload = response.json()
+                except (httpx.HTTPError, ValueError) as exc:
+                    output.update(recovery_reason="search_failed", recovery_error=_request_error(exc))
+                    evidence = tool_error(output["recovery_error"])
+                else:
+                    try:
+                        evidence, metadata = await asyncio.to_thread(
+                            compact_evidence, payload, [q["span_id"] for q in queries["queries"]],
+                            tokenizer=tokenizer, max_tokens=compression["max_tool_response_tokens"],
+                            field_token_limits=compression["field_token_limits"],
+                            compress_url_and_score=compression["compress_url_and_score"],
+                            search_rounds_remaining=max_rounds - rounds,
+                        )
+                    except EvidenceBudgetError as exc:
+                        output.update(recovery_reason="context_limit", recovery_error=str(exc))
+                        metadata = [{"raw_response": payload}]
+                        evidence = tool_error(str(exc))
+                    except ValueError as exc:
+                        output.update(recovery_reason="search_failed", recovery_error=str(exc))
+                        metadata = [{"raw_response": payload}]
+                        evidence = tool_error(str(exc))
             content = json.dumps(evidence, ensure_ascii=False, allow_nan=False)
-            trace.append(
-                {"role": "tool", "content": content, "queries": queries["queries"], "metadata": metadata}
-            )
+            trace.append({"role": "tool", "content": content,
+                          "queries": queries["queries"] if queries else [], "metadata": metadata,
+                          "recovery_reason": output["recovery_reason"]})
+            if len(tokenizer.encode(content, add_special_tokens=False)) > compression["max_tool_response_tokens"]:
+                trace[-1]["delivered"] = False
+                output.update(termination_reason="context_limit", error=output["recovery_error"])
+                break
+            trace[-1]["delivered"] = True
             messages.append({
                 "role": "tool",
                 "tool_call_id": native_calls[0]["id"],
@@ -178,6 +222,13 @@ async def predict_async(
         key = os.environ.get(env, "")
         return {"Authorization": "Bearer " + key} if key else {}
 
+    if options.get("max_response_chars") is not None:
+        raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
+    options.update(evidence_config(dict(
+        field_token_limits=options.get("field_token_limits"),
+        max_tool_response_tokens=options.get("max_tool_response_tokens", 8192),
+        compress_url_and_score=options.get("compress_url_and_score", True))))
+
     if not records:
         return []
     endpoints = base_url if isinstance(base_url, (list, tuple)) else [base_url]
@@ -192,6 +243,11 @@ async def predict_async(
                 raise ValueError(f"{name} must be a valid http:// or https:// URL") from exc
             if parsed.scheme not in ("http", "https") or not parsed.host:
                 raise ValueError(f"{name} must include http:// or https:// and a hostname")
+
+    if options.get("tokenizer") is None:
+        options["tokenizer"] = await asyncio.to_thread(
+            load_evidence_tokenizer, options.get("tokenizer_path") or model_path
+        )
 
     semaphore = asyncio.Semaphore(workers)
     async with AsyncExitStack() as stack:
@@ -234,7 +290,7 @@ async def predict_async(
                     if retry:
                         attempts.append({key: result[key] for key in (
                             "status", "translation", "termination_reason", "error",
-                            "trace", "search_rounds", "search_calls",
+                            "trace", "search_rounds", "search_calls", "recovery_reason", "recovery_error",
                         )})
                     if result["status"] == "ok":
                         break
@@ -261,3 +317,9 @@ def _request_error(exc):
                 detail = detail.replace(key, "[redacted]")
         return f"HTTP {exc.response.status_code}: {detail}"
     return f"{type(exc).__name__}: {exc}"
+
+
+def load_evidence_tokenizer(path):
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(path)

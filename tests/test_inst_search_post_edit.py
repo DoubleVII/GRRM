@@ -127,11 +127,13 @@ def test_protocol_mirror():
 
 def test_evidence_compaction_stays_valid_json():
     payload = {"results_by_span": [{"span_id": 0, "results": [{"summary": "word " * 1000}] * 5}]}
-    evidence, _ = compact_evidence(payload, [0], max_chars=2000)
+    from tests.test_search_post_edit_evidence import ByteTokenizer
+
+    evidence, _ = compact_evidence(payload, [0], tokenizer=ByteTokenizer(), max_tokens=2000)
     assert evidence["truncated"]
     assert len(json.dumps(evidence, ensure_ascii=False)) <= 2000
     with pytest.raises(ValueError):
-        compact_evidence({"results_by_span": [{"span_id": 1, "results": []}]}, [0])
+        compact_evidence({"results_by_span": [{"span_id": 1, "results": []}]}, [0], tokenizer=ByteTokenizer())
 
 
 def native(arguments):
@@ -194,15 +196,15 @@ def test_inference_zero_and_two_rounds():
 
 def test_inference_fail_fast_and_no_candidate_fallback():
     invalid = native({"queries": [{"span_id": 8, "query": "Meaning?"}]})
-    result, searches, requests = infer([invalid])
+    result, searches, requests = infer([invalid, {"role": "assistant", "content": "invalid"}])
     assert result["termination_reason"] == "invalid_output" and result["translation"] is None
-    assert not searches and len(requests) == 1
+    assert not searches and len(requests) == 2
     call = native({"queries": [{"span_id": 0, "query": "Meaning?"}]})
-    result, searches, requests = infer([call, call], rounds=1)
-    assert len(searches) == 1 and len(requests) == 2
+    result, searches, requests = infer([call, call, call], rounds=1)
+    assert len(searches) == 1 and len(requests) == 3
     assert result["error"] == "search_round_budget_exhausted"
-    result, searches, requests = infer([call], search_error=True)
-    assert result["termination_reason"] == "search_failed" and len(requests) == 1
+    result, searches, requests = infer([call, call], search_error=True)
+    assert result["termination_reason"] == "search_failed" and len(requests) == 2
 
 
 def test_inference_cli_reads_parquet_and_writes_jsonl(tmp_path, monkeypatch):
@@ -542,6 +544,6 @@ def test_inference_high_budget_finishes_or_stops_at_limit():
     assert result["status"] == "ok" and result["search_rounds"] == len(searches) == 5
     assert len(requests) == 6
     assert json.loads(requests[-1]["messages"][-1]["content"])["search_rounds_remaining"] == 0
-    result, searches, requests = infer([call] * 6, rounds=5)
+    result, searches, requests = infer([call] * 7, rounds=5)
     assert result["error"] == "search_round_budget_exhausted"
-    assert result["translation"] is None and len(searches) == 5 and len(requests) == 6
+    assert result["translation"] is None and len(searches) == 5 and len(requests) == 7

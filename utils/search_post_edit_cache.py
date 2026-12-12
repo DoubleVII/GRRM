@@ -76,13 +76,23 @@ class TaskCache:
 
 
 def generation_config(model_name, *, temperature, top_p, max_tokens, retry,
-                      think_tag, max_response_chars, retry_temperature_step=0.1, retry_temperature_cap=1.0):
+                      think_tag, max_response_chars=None, tokenizer_path=None, field_token_limits=None,
+                      max_tool_response_tokens=8192, compress_url_and_score=True,
+                      retry_temperature_step=0.1, retry_temperature_cap=1.0):
     if not isinstance(model_name, str) or not model_name.strip():
         raise ValueError('An explicit model_name is required for caching')
+    from utils.search_post_edit_protocol import EVIDENCE_POLICY_VERSION, evidence_config
+
+    if max_response_chars is not None:
+        raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
+    evidence = evidence_config(dict(field_token_limits=field_token_limits,
+        max_tool_response_tokens=max_tool_response_tokens, compress_url_and_score=compress_url_and_score))
     return dict(model_name=model_name, temperature=temperature, top_p=top_p,
                 max_tokens=max_tokens, retry=retry, think_tag=think_tag,
-                max_response_chars=max_response_chars, retry_temperature_step=retry_temperature_step,
+                evidence_policy_version=EVIDENCE_POLICY_VERSION, tokenizer_path=tokenizer_path or model_name,
+                **evidence, retry_temperature_step=retry_temperature_step,
                 retry_temperature_cap=retry_temperature_cap)
+
 
 
 def post_edit_task(record, config, namespace='default'):

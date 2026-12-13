@@ -41,7 +41,7 @@ def test_retry_restarts_failed_rollout_and_retains_history(monkeypatch, backend,
             message, finish = {'role': 'assistant', 'content': final}, 'length'
         elif failure == 'search' and number <= 2:
             message, finish = call, 'tool_calls'
-        elif failure == 'budget' and number <= 2:
+        elif failure == 'budget' and number <= 3:
             message, finish = call, 'tool_calls'
         else:
             message, finish = {'role': 'assistant', 'content': final}, 'stop'
@@ -56,14 +56,14 @@ def test_retry_restarts_failed_rollout_and_retains_history(monkeypatch, backend,
     assert len(result['attempts']) == 2
     assert result['attempts'][0]['status'] == 'failed'
     assert result['attempts'][1]['status'] == 'ok'
-    restart = requests[2] if failure == 'budget' else requests[1]
+    restart_index = {'budget': 3, 'search': 2}.get(failure, 1)
+    restart = requests[restart_index]
     assert len(restart['messages']) == 2
     assert json.loads(restart['messages'][1]['content'])['max_search_rounds'] == 1
-    restart_index = 2 if failure == 'budget' else 1
     assert [r['temperature'] for r in requests[:restart_index]] == pytest.approx([0.6] * restart_index)
     assert [r['temperature'] for r in requests[restart_index:]] == pytest.approx([0.7] * (len(requests) - restart_index))
     if failure == 'search':
-        assert result['total_search_calls'] == 2 and result['search_calls'] == 1
+        assert result['total_search_calls'] == 1 and result['search_calls'] == 0
     if failure == 'budget':
         assert result['total_search_calls'] == 1 and result['search_calls'] == 0
 
@@ -150,7 +150,7 @@ def test_progress_counts_completed_samples_and_retries(monkeypatch):
         ok = key == 'success' and seen[key] > 1
         return dict(status='ok' if ok else 'failed', translation='done' if ok else None,
                     termination_reason='finished' if ok else 'invalid_output', error='',
-                    trace=[], search_rounds=0, search_calls=0)
+                    trace=[], search_rounds=0, search_calls=0, recovery_reason='', recovery_error='')
 
     monkeypatch.setattr(shared, 'tqdm', progress)
     monkeypatch.setattr(shared, 'post_edit_one', run)

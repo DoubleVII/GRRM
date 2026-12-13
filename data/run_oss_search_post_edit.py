@@ -40,6 +40,11 @@ def main(
     retry: int = 0,
     confidence_threshold: float | None = None,
     retry_failed_from: str | None = None,
+    tokenizer_path: str | None = None,
+    field_token_limits: dict | None = None,
+    max_tool_response_tokens: int = 8192,
+    compress_url_and_score: bool = True,
+    max_response_chars: int | None = None,
 ):
     """Run HTTP inference; omitted base_url starts and stops a local vLLM server.
 
@@ -60,6 +65,13 @@ def main(
     from utils.jsonl import iter_jsonl_objects as load_annotation_file, write_jsonl
     from utils.hard_protocol import normalize_bool
 
+    from utils.search_post_edit_protocol import evidence_config
+
+    if max_response_chars is not None:
+        raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
+    evidence_config(dict(field_token_limits=field_token_limits,
+        max_tool_response_tokens=max_tool_response_tokens,
+        compress_url_and_score=normalize_bool(compress_url_and_score)))
     if not output_path or not model_path:
         raise ValueError("output_path and model_path must be provided")
     if not retry_failed_from and not input_file:
@@ -125,6 +137,10 @@ def main(
             model_path,
             base_url=endpoint,
             retry=retry,
+            tokenizer_path=tokenizer_path, field_token_limits=field_token_limits,
+            max_tool_response_tokens=max_tool_response_tokens,
+            compress_url_and_score=normalize_bool(compress_url_and_score),
+            max_response_chars=max_response_chars,
             search_service_url=search_service_url,
             workers=workers,
             timeout=timeout,

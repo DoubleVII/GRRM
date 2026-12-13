@@ -11,7 +11,9 @@ def predict(records: list[dict], model_path: str, *,
             temperature: float = 0.6, top_p: float = 1.0, max_tokens: int = 4096,
             enable_thinking: bool = False,
             search_service_url: str = "http://127.0.0.1:8080", timeout: float = 0,
-            trust_env: bool = False, max_response_chars: int = 24000, retry: int = 0) -> list[dict]:
+            trust_env: bool = False, max_response_chars: int | None = None, retry: int = 0,
+            tokenizer_path: str | None = None, field_token_limits: dict | None = None,
+            max_tool_response_tokens: int = 8192, compress_url_and_score: bool = True) -> list[dict]:
     """Predict in input order using a running model server, retrying failed rollouts when requested.
 
     Use data.run_inst_search_post_edit to manage a temporary local vLLM server.
@@ -26,4 +28,7 @@ def predict(records: list[dict], model_path: str, *,
         enable_thinking=normalize_bool(enable_thinking),
         search_service_url=search_service_url, timeout=timeout,
         trust_env=normalize_bool(trust_env), max_response_chars=max_response_chars,
+        tokenizer_path=tokenizer_path, field_token_limits=field_token_limits,
+        max_tool_response_tokens=max_tool_response_tokens,
+        compress_url_and_score=normalize_bool(compress_url_and_score),
     ))

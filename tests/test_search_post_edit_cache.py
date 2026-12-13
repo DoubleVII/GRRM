@@ -337,7 +337,7 @@ def test_editor_flushes_completed_results_on_exception(tmp_path, monkeypatch):
 def test_namespace_and_span_order_change_keys():
     record = prepared_record()
     cfg = generation_config('model', temperature=0.6, top_p=1, max_tokens=4096, retry=4,
-                            think_tag='think', max_response_chars=24000)
+                            think_tag='think', max_tool_response_tokens=8192)
     a, _ = post_edit_task(record, cfg)
     b, _ = post_edit_task(record, cfg, 'new')
     assert a != b

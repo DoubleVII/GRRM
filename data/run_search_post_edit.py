@@ -33,17 +33,29 @@ def main(input_file: str | None = None, output_path: str | None = None,
          serve_port: int = 0, serve_startup_timeout: float = 600,
          serve_log_path: str | None = None, randomize_search_rounds: bool = False,
          seed: int = 114514, retry: int = 0, confidence_threshold: float | None = None,
-         retry_failed_from: str | None = None, max_response_chars: int = 24000,
+         retry_failed_from: str | None = None, max_response_chars: int | None = None,
+         tokenizer_path: str | None = None, field_token_limits: dict | None = None,
+         max_tool_response_tokens: int = 8192, compress_url_and_score: bool = True,
          model_name: str | None = None, cache_dir: str | None = None,
          cache_namespace: str = "default", plan_only: bool = False):
+    from utils.search_post_edit_protocol import evidence_config
+
+    if max_response_chars is not None:
+        raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
+    evidence_config(dict(field_token_limits=field_token_limits,
+        max_tool_response_tokens=max_tool_response_tokens,
+        compress_url_and_score=normalize_bool(compress_url_and_score)))
     if not output_path or not model_path or not (input_file or retry_failed_from):
         raise ValueError('Provide output_path, model_path and input_file or retry_failed_from')
     if workers < 1 or timeout < 0 or max_samples < 0 or max_tokens < 1 or type(retry) is not int or retry < 0:
         raise ValueError('Invalid workers, timeout, sample/token limit or retry')
     if cache_dir and not model_name:
         raise ValueError("cache_dir requires explicit model_name")
+    compress_url_and_score = normalize_bool(compress_url_and_score)
     config = generation_config(model_name or model_path, temperature=temperature, top_p=top_p,
-        max_tokens=max_tokens, retry=retry, think_tag=think_tag, max_response_chars=max_response_chars)
+        max_tokens=max_tokens, retry=retry, think_tag=think_tag, tokenizer_path=tokenizer_path or model_name or model_path,
+        field_token_limits=field_token_limits, max_tool_response_tokens=max_tool_response_tokens,
+        compress_url_and_score=compress_url_and_score)
     plan_only = normalize_bool(plan_only)
     validate_think_tag(think_tag)
     randomize_search_rounds = normalize_bool(randomize_search_rounds)
@@ -132,7 +144,9 @@ def main(input_file: str | None = None, output_path: str | None = None,
             fresh = predict([representatives[k] for k in missing], model_path, base_url=endpoint, workers=workers,
                 search_service_url=search_service_url, timeout=timeout, trust_env=normalize_bool(trust_env),
                 max_tokens=max_tokens, temperature=temperature, top_p=top_p, think_tag=think_tag,
-                max_response_chars=max_response_chars, retry=retry, result_callback=completed) if missing else []
+                tokenizer_path=tokenizer_path, field_token_limits=field_token_limits,
+                max_tool_response_tokens=max_tool_response_tokens, compress_url_and_score=compress_url_and_score,
+                retry=retry, result_callback=completed) if missing else []
         # Callbacks collect successes; this pass also supports simple mock predictors.
         for index, result in enumerate(fresh):
             key = missing[index]

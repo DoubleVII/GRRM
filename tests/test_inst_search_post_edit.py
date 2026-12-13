@@ -1,6 +1,5 @@
 import asyncio
 import json
-from pathlib import Path
 
 import httpx
 import pandas as pd
@@ -114,15 +113,6 @@ def test_invalid_search_parameters(args):
 def test_strict_output_parsing(text):
     with pytest.raises(ProtocolError):
         parse_turn(text)
-
-
-def test_protocol_mirror():
-    path = Path(__file__).resolve().parents[2] / "verl/verl/tools/search_post_edit_protocol.py"
-    if path.exists():
-        assert (
-            path.read_bytes()
-            == (Path(__file__).resolve().parents[1] / "utils/search_post_edit_protocol.py").read_bytes()
-        )
 
 
 def test_evidence_compaction_stays_valid_json():

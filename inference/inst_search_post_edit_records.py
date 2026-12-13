@@ -11,7 +11,7 @@ from collections import Counter
 from copy import deepcopy
 
 from inference.inst_search_post_edit_prompts import PROMPT_VERSION, build_messages
-from utils.candidate_error_protocol import SOURCE_KEYS, identity, locate
+from utils.candidate_error_protocol import SOURCE_KEYS, identity, locate, validate
 from utils.search_post_edit_protocol import TOOL_SCHEMA, validate_budget, resolve_format
 
 
@@ -65,6 +65,8 @@ def build_records(
     seed=114514,
     samples_per_candidate=0,
     include_confidence=False,
+    input_type="prediction",
+    severity="major",
 ):
     if type(include_confidence) is not bool:
         raise ValueError("include_confidence must be a boolean")
@@ -74,6 +76,16 @@ def build_records(
         raise ValueError("samples_per_candidate and confidence_threshold are mutually exclusive")
     if samples_per_candidate and type(seed) is not int:
         raise ValueError("seed must be an integer")
+    if input_type not in ("prediction", "annotation"):
+        raise ValueError("input_type must be prediction or annotation")
+    if input_type == "annotation":
+        if severity not in ("major", "minor", "all"):
+            raise ValueError("severity must be major, minor or all")
+        include_explanation = False
+        if samples_per_candidate or include_confidence:
+            raise ValueError("Annotation input does not support confidence sampling or confidence inputs")
+        if confidence_threshold is not None:
+            raise ValueError("Annotation input does not support confidence filtering")
     if backend == "oss":
         from inference.oss_search_post_edit_prompts import PROMPT_VERSION as version, build_messages as builder
     elif backend == "inst":
@@ -133,6 +145,18 @@ def build_records(
         if not isinstance(result, dict) or not isinstance(result.get("spans"), list):
             counts["invalid_result"] += 1
             continue
+        annotation_spans = None
+        if input_type == "annotation":
+            parsed = validate(result, item, scoring="severity")
+            if parsed is None:
+                counts["invalid_annotation"] += 1
+                continue
+            annotation_spans = result["spans"]
+            counts["minor_spans"] += sum(s["severity"] == "minor" for s in parsed["spans"])
+            counts["unanchored_spans"] += sum(s["source_span"] is None for s in parsed["spans"])
+            result = {"spans": [s for s in parsed["spans"]
+                                if (severity == "all" or s["severity"] == severity)
+                                and s["source_span"] is not None]}
         spans = []
         try:
             for span in result["spans"]:
@@ -236,6 +260,15 @@ def build_records(
                 include_confidence=include_confidence,
                 item_metadata=json.dumps(item, ensure_ascii=False, allow_nan=False),
             )
+            if input_type == "annotation":
+                extra.pop("prediction_path")
+                extra.pop("predicted_spans")
+                extra.pop("confidence_threshold")
+                extra.update(
+                    annotation_path=str(prediction_path),
+                    severity=severity,
+                    annotated_spans=json.dumps(annotation_spans, ensure_ascii=False, allow_nan=False),
+                )
             if max_prompt_length:
                 extra.update(
                     prompt_token_count=token_count,

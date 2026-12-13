@@ -6,7 +6,7 @@ import json
 
 from inference.inst_search_post_edit_prompts import EXPLANATION_GUIDANCE
 from inference.search_post_edit import predict_async as _predict_async
-from inference.search_post_edit_prompts import TASK_INSTRUCTIONS
+from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUIDANCE, span_confidence
 from utils.hard_protocol import normalize_bool
 from utils.helpers import validate_think_tag
 from utils.search_post_edit_protocol import VERSION, validate_budget
@@ -15,17 +15,21 @@ from utils.fit_search_post_edit_protocol import build_tools
 PROMPT_VERSION = VERSION + '-fit'
 
 
-def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True):
+def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True, include_confidence=False):
     validate_budget(max_search_rounds)
     system = TASK_INSTRUCTIONS
     if include_explanation:
         system = system.replace('errors, not proven errors.',
                                 'errors, not proven errors.' + EXPLANATION_GUIDANCE)
+    if include_confidence:
+        system += CONFIDENCE_GUIDANCE
     visible = []
     for index, span in enumerate(spans):
         entry = dict(span_id=index, source_span=span['source_span'])
         if include_explanation and span.get('explanation'):
             entry['explanation'] = span['explanation']
+        if include_confidence:
+            entry["confidence"] = span_confidence(span)
         visible.append(entry)
     data = {key: item[key] for key in ('src_text', 'candidate', 'src_lang', 'trg_lang')}
     data.update(spans=visible, max_search_rounds=max_search_rounds)
@@ -47,7 +51,8 @@ def prepare_records(records, *, think_tag='think'):
         build_tools(extra['span_count'], extra['max_search_rounds'])
         row['prompt'] = build_messages(
             extra, spans, max_search_rounds=extra['max_search_rounds'],
-            include_explanation=normalize_bool(extra.get('include_explanation', True)))
+            include_explanation=normalize_bool(extra.get('include_explanation', True)),
+            include_confidence=normalize_bool(extra.get('include_confidence', False)))
         extra.update(prompt_version=PROMPT_VERSION, task='search_post_edit', think_tag=think_tag)
         row['data_source'] = 'search_post_edit'
         prepared.append(row)

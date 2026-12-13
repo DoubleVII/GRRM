@@ -23,6 +23,7 @@ def prepare_records(records):
         row["prompt"] = build_messages(
             extra, spans, max_search_rounds=extra["max_search_rounds"],
             include_explanation=normalize_bool(extra.get("include_explanation", True)),
+            include_confidence=normalize_bool(extra.get("include_confidence", False)),
         )
         extra.update(prompt_version=PROMPT_VERSION, task="oss_search_post_edit")
         row["data_source"] = "oss_search_post_edit"

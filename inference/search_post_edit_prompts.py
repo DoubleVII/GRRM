@@ -19,3 +19,18 @@ Queries need not be limited to words inside the span. Example: What does ma frit
 in Swiss French at a swimming pool, for German translation?
 
 """
+
+
+CONFIDENCE_GUIDANCE = (
+    "\nEach span confidence is the detector's estimated probability of a MAJOR translation error at that location.\n"
+)
+
+
+def span_confidence(span):
+    """Keep the detector's original [0, 1] probability; never synthesize a score."""
+    import math
+
+    value = span.get('confidence')
+    if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError('include_confidence requires a probability in [0, 1] on every span')
+    return value

@@ -37,7 +37,8 @@ def main(input_file: str | None = None, output_path: str | None = None,
          tokenizer_path: str | None = None, field_token_limits: dict | None = None,
          max_tool_response_tokens: int = 8192, compress_url_and_score: bool = True,
          model_name: str | None = None, cache_dir: str | None = None,
-         cache_namespace: str = "default", plan_only: bool = False):
+         cache_namespace: str = "default", plan_only: bool = False,
+         include_confidence: bool = False):
     from utils.search_post_edit_protocol import evidence_config
 
     if max_response_chars is not None:
@@ -86,6 +87,7 @@ def main(input_file: str | None = None, output_path: str | None = None,
             records, counts = build_records(predictions,
                 load_originals(original_path(file, candidate_data_path)), backend='fit', think_tag=think_tag,
                 max_search_rounds=max_search_rounds, include_explanation=normalize_bool(include_explanation),
+                include_confidence=normalize_bool(include_confidence),
                 keep_empty_spans=normalize_bool(keep_empty_spans), confidence_threshold=confidence_threshold,
                 max_samples=max_samples, prediction_path=str(file))
             provenance = {row['id']: row.get('config', {}) for row in predictions}

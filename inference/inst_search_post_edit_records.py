@@ -3,6 +3,7 @@
 This module has no file I/O and depends only on inference prompts and utils.
 """
 
+import hashlib
 import json
 import math
 import random
@@ -62,7 +63,17 @@ def build_records(
     think_tag="think",
     randomize_search_rounds=False,
     seed=114514,
+    samples_per_candidate=0,
+    include_confidence=False,
 ):
+    if type(include_confidence) is not bool:
+        raise ValueError("include_confidence must be a boolean")
+    if type(samples_per_candidate) is not int or samples_per_candidate < 0:
+        raise ValueError("samples_per_candidate must be a nonnegative integer; 0 preserves fixed-threshold behavior")
+    if samples_per_candidate and confidence_threshold is not None:
+        raise ValueError("samples_per_candidate and confidence_threshold are mutually exclusive")
+    if samples_per_candidate and type(seed) is not int:
+        raise ValueError("seed must be an integer")
     if backend == "oss":
         from inference.oss_search_post_edit_prompts import PROMPT_VERSION as version, build_messages as builder
     elif backend == "inst":
@@ -131,7 +142,7 @@ def build_records(
                 if anchored["source_span"] is None:
                     raise ValueError("span must have a source anchor")
                 explanation = optional_text(span.get("explanation"), "explanation")
-                if confidence_threshold is not None:
+                if confidence_threshold is not None or samples_per_candidate or include_confidence:
                     confidence = span.get("confidence")
                     if (
                         type(confidence) not in (int, float)
@@ -141,89 +152,126 @@ def build_records(
                         raise ValueError(
                             "confidence filtering requires a probability in [0, 1] on every span"
                         )
-                spans.append({**anchored, "explanation": explanation})
+                entry = {**anchored, "explanation": explanation}
+                if include_confidence:
+                    entry["confidence"] = confidence
+                spans.append(entry)
         except (ValueError, TypeError, KeyError):
             counts["invalid_spans"] += 1
             continue
-        counts["spans_before_filter"] += len(spans)
-        if confidence_threshold is not None:
-            spans = [
-                anchored
-                for anchored, raw in zip(spans, result["spans"], strict=True)
-                if raw["confidence"] >= confidence_threshold
-            ]
-        counts["spans_after_filter"] += len(spans)
-        counts["spans_filtered_confidence"] += len(result["spans"]) - len(spans)
-        if result["spans"] and not spans:
-            counts["emptied_by_confidence"] += 1
-        # Keep/drop empty examples AFTER confidence filtering.
-        if not spans and not keep_empty_spans:
+        full_spans = spans
+        counts["spans_before_filter"] += len(full_spans)
+        if not full_spans and not keep_empty_spans:
             counts["empty_spans"] += 1
             continue
-        budget = budget_rng.randint(1, max_search_rounds) if budget_rng is not None else max_search_rounds
-        messages = builder(
-            item, spans, max_search_rounds=budget, include_explanation=include_explanation
-        )
-        token_count = None
-        if max_prompt_length:
-            token_count = prompt_token_count(tokenizer, messages, len(spans), budget, backend=backend)
-            if token_count > max_prompt_length:
-                counts["overlong_prompt"] += 1
-                continue
-        if max_samples and len(records) >= max_samples:
+        if samples_per_candidate:
+            available = sorted({span["confidence"] for span in result["spans"]}, reverse=True)
+            if not available:
+                available = [None]
+            # Stable per-candidate RNG: unaffected by preceding rows or file order.
+            material = f"{seed}:{key}".encode()
+            rng = random.Random(int.from_bytes(hashlib.sha256(material).digest(), "big"))
+            thresholds = []
+            while len(thresholds) < samples_per_candidate:
+                cycle = available.copy()
+                rng.shuffle(cycle)
+                thresholds.extend(cycle[:samples_per_candidate - len(thresholds)])
+            counts["available_combinations"] += len(available)
+        else:
+            thresholds = [confidence_threshold]
+        if max_samples and counts["saved_candidates"] >= max_samples:
             counts["over_sample_limit"] += 1
             continue
-        original = originals.get(key) if originals is not None else item
-        if original is None:
-            raise ValueError(f"Missing original candidate for {key}")
-        if any(original.get(field) != item[field] for field in SOURCE_KEYS):
-            raise ValueError(f"Original/prediction text mismatch for {key}")
-        ref = original.get("ref_text", original.get("trg_text"))
-        if not isinstance(ref, str) or not ref.strip():
-            raise ValueError(f"Missing reference translation for {key}")
-        comment = optional_text(original.get("comment"), "comment")
-        extra = {
-            field: item[field]
-            for field in (*SOURCE_KEYS, "data_id", "row_id", "candidate_model", "candidate_index")
-        }
-        extra.update(
-            id=key,
-            task=f"{backend}_search_post_edit",
-            prompt_version=version,
-            ref_text=ref,
-            comment=comment,
-            prediction_path=str(prediction_path),
-            spans=json.dumps(spans, ensure_ascii=False, allow_nan=False),
-            predicted_spans=json.dumps(result["spans"], ensure_ascii=False, allow_nan=False),
-            span_count=len(spans),
-            confidence_threshold=confidence_threshold,
-            span_count_before_filter=len(result["spans"]),
-            max_search_rounds=budget,
-            include_explanation=include_explanation,
-            item_metadata=json.dumps(item, ensure_ascii=False, allow_nan=False),
-        )
-        if max_prompt_length:
+        candidate_records = []
+        group_overlong = False
+        for variant_index, threshold in enumerate(thresholds):
+            spans = [anchored for anchored, raw in zip(full_spans, result["spans"], strict=True)
+                     if threshold is None or raw["confidence"] >= threshold]
+            counts["spans_after_filter"] += len(spans)
+            counts["spans_filtered_confidence"] += len(full_spans) - len(spans)
+            if full_spans and not spans:
+                counts["emptied_by_confidence"] += 1
+            if not spans and not keep_empty_spans:
+                counts["empty_spans"] += 1
+                continue
+            budget = budget_rng.randint(1, max_search_rounds) if budget_rng is not None else max_search_rounds
+            messages = builder(
+                item, spans, max_search_rounds=budget, include_explanation=include_explanation,
+                include_confidence=include_confidence
+            )
+            token_count = None
+            if max_prompt_length:
+                token_count = prompt_token_count(tokenizer, messages, len(spans), budget, backend=backend)
+                if token_count > max_prompt_length:
+                    counts["overlong_prompt"] += 1
+                    group_overlong = True
+                    break
+            original = originals.get(key) if originals is not None else item
+            if original is None:
+                raise ValueError(f"Missing original candidate for {key}")
+            if any(original.get(field) != item[field] for field in SOURCE_KEYS):
+                raise ValueError(f"Original/prediction text mismatch for {key}")
+            ref = original.get("ref_text", original.get("trg_text"))
+            if not isinstance(ref, str) or not ref.strip():
+                raise ValueError(f"Missing reference translation for {key}")
+            comment = optional_text(original.get("comment"), "comment")
+            extra = {
+                field: item[field]
+                for field in (*SOURCE_KEYS, "data_id", "row_id", "candidate_model", "candidate_index")
+            }
             extra.update(
-                prompt_token_count=token_count,
-                max_prompt_length=max_prompt_length,
-                tokenizer_path=str(getattr(tokenizer, "name_or_path", "")),
+                id=key,
+                task=f"{backend}_search_post_edit",
+                prompt_version=version,
+                ref_text=ref,
+                comment=comment,
+                prediction_path=str(prediction_path),
+                spans=json.dumps(spans, ensure_ascii=False, allow_nan=False),
+                predicted_spans=json.dumps(result["spans"], ensure_ascii=False, allow_nan=False),
+                span_count=len(spans),
+                confidence_threshold=threshold,
+                span_count_before_filter=len(result["spans"]),
+                max_search_rounds=budget,
+                include_explanation=include_explanation,
+                include_confidence=include_confidence,
+                item_metadata=json.dumps(item, ensure_ascii=False, allow_nan=False),
             )
-        if backend == 'fit':
-            extra.update(prompt_type='fit', think_tag=think_tag)
-        if randomize_search_rounds:
-            extra.update(max_search_rounds_upper_bound=max_search_rounds, search_budget_seed=seed)
-        records.append(
-            dict(
-                data_source=f"{backend}_search_post_edit",
-                ability="translation_post_edit",
-                agent_name="search_post_edit_agent",
-                prompt=messages,
-                reward_model={"style": "rule", "ground_truth": ref},
-                extra_info=extra,
+            if max_prompt_length:
+                extra.update(
+                    prompt_token_count=token_count,
+                    max_prompt_length=max_prompt_length,
+                    tokenizer_path=str(getattr(tokenizer, "name_or_path", "")),
+                )
+            if samples_per_candidate:
+                extra.update(source_id=key, id=f"{key}:span_variant:{variant_index}",
+                             span_variant_index=variant_index, span_variant_threshold=threshold,
+                             span_combination_count=len(available), samples_per_candidate=samples_per_candidate,
+                             span_sampling_seed=seed)
+            if backend == 'fit':
+                extra.update(prompt_type='fit', think_tag=think_tag)
+            if randomize_search_rounds:
+                extra.update(max_search_rounds_upper_bound=max_search_rounds, search_budget_seed=seed)
+            candidate_records.append(
+                dict(
+                    data_source=f"{backend}_search_post_edit",
+                    ability="translation_post_edit",
+                    agent_name="search_post_edit_agent",
+                    prompt=messages,
+                    reward_model={"style": "rule", "ground_truth": ref},
+                    extra_info=extra,
+                )
             )
-        )
-        counts["saved"] += 1
-        counts["saved_nonempty" if spans else "saved_empty"] += 1
+        # A prompt-length failure drops the entire candidate group, preserving
+        # equal candidate weights among retained examples instead of saving <m rows.
+        if group_overlong:
+            counts["dropped_overlong_candidates"] += 1
+            continue
+        records.extend(candidate_records)
+        if candidate_records:
+            counts["saved_candidates"] += 1
+        counts["saved"] += len(candidate_records)
+        for record in candidate_records:
+            counts["saved_nonempty" if record["extra_info"]["span_count"] else "saved_empty"] += 1
     return records, counts
 
 
@@ -287,7 +335,8 @@ def records_from_failed_results(results, *, backend="inst"):
         if len(spans) != extra["span_count"]:
             raise ValueError(f"Saved span_count mismatch for {key}")
         messages = builder(extra, spans, max_search_rounds=extra["max_search_rounds"],
-                           include_explanation=normalize_bool(extra.get("include_explanation", False)))
+                           include_explanation=normalize_bool(extra.get("include_explanation", False)),
+                           include_confidence=normalize_bool(extra.get("include_confidence", False)))
         records.append(dict(prompt=messages, extra_info=extra))
     return records
 

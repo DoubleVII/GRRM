@@ -33,7 +33,6 @@ def _prepare(
     keep_empty_spans: bool = False,
     max_samples: int = 0,
     seed: int = 114514,
-    confidence_threshold: float = None,
     max_prompt_length: int = 0,
     tokenizer_path: str = DEFAULT_TOKENIZER_PATH,
     prompt_type: str = 'inst',
@@ -41,8 +40,14 @@ def _prepare(
     randomize_search_rounds: bool = False,
     input_type: str = "prediction",
     severity: str = "major",
+    samples_per_candidate: int = 0,
+    include_confidence: bool = False,
 ):
     """Filter complete initial prompts (including tool schema); never truncate text."""
+    if type(samples_per_candidate) is not int or samples_per_candidate < 0:
+        raise ValueError("samples_per_candidate must be a nonnegative integer")
+    if samples_per_candidate and input_type != "prediction":
+        raise ValueError("samples_per_candidate requires prediction input")
     resolve_format(prompt_type=prompt_type, think_tag=think_tag)
     randomize_search_rounds = normalize_bool(randomize_search_rounds)
     if randomize_search_rounds:
@@ -78,7 +83,6 @@ def _prepare(
             max_search_rounds=max_search_rounds,
             include_explanation=normalize_bool(include_explanation),
             keep_empty_spans=normalize_bool(keep_empty_spans),
-            confidence_threshold=confidence_threshold,
             max_samples=max_samples,
             prediction_path=str(path),
             seen_ids=seen,
@@ -88,8 +92,9 @@ def _prepare(
             think_tag=think_tag,
             randomize_search_rounds=randomize_search_rounds,
             seed=seed,
-            input_type=input_type,
-            severity=severity,
+            **(dict(input_type=input_type, severity=severity) if input_type != "prediction" else {}),
+            samples_per_candidate=samples_per_candidate,
+            include_confidence=normalize_bool(include_confidence),
         )
         print(
             json.dumps(
@@ -108,11 +113,22 @@ def main(
     data_path: str, output_path: str, candidate_data_path: str = None,
     max_search_rounds: int = 2, include_explanation: bool = False,
     keep_empty_spans: bool = False, max_samples: int = 0, seed: int = 114514,
-    confidence_threshold: float = None, max_prompt_length: int = 0,
+    max_prompt_length: int = 0,
     tokenizer_path: str = DEFAULT_TOKENIZER_PATH, prompt_type: str = 'inst',
     think_tag: str = 'think', randomize_search_rounds: bool = False,
+    samples_per_candidate: int = 0,
+    include_confidence: bool = False,
 ):
-    """Build RL data from predictions; filter complete prompts without truncation."""
+    """Build RL data from predictions; filter complete prompts without truncation.
+
+    samples_per_candidate=0 keeps all supplied spans in one record. Positive m emits
+    exactly m nonempty nested confidence-threshold variants per retained candidate,
+    cycling combinations when fewer than m exist. Tied confidences stay together.
+    max_samples caps source candidates before expansion. If any selected prompt
+    exceeds max_prompt_length, its entire candidate group is dropped. Empty inputs
+    are repeated m times only when keep_empty_spans=True. include_confidence
+    exposes original detector probabilities in the prompt, never the threshold.
+    """
     return _prepare(**locals())
 
 

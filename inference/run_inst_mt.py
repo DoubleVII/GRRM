@@ -1,15 +1,25 @@
 import json
+from functools import partial
 from pathlib import Path
 from typing import Callable, Optional, Union
 
-from inference.inst_mt_prompts import build_translation_prompt
+from inference.inst_mt_prompts import JSON_PROMPT_THINKING, build_translation_prompt
 from utils.helpers import (
+    extract_json_translation_response,
     extract_legacy_translation_response,
     extract_trailing_code_block as _block_extractor,
     extract_translation_response,
     get_auto_tp_size,
     split_thinking,
 )
+
+
+TRANSLATION_JSON_SCHEMA = {
+    "type": "object",
+    "properties": {"translation": {"type": "string", "minLength": 1}},
+    "required": ["translation"],
+    "additionalProperties": False,
+}
 
 
 class InstructEngine:
@@ -57,6 +67,8 @@ def _generate_with_retries(
     max_tokens: int,
     retry: int,
     enable_thinking: bool,
+    min_p: float = 0.0,
+    json_schema: Optional[dict] = None,
 ) -> list[dict]:
     from vllm import SamplingParams
 
@@ -77,13 +89,20 @@ def _generate_with_retries(
         ]
         if not pending:
             break
+        structured = {}
+        if json_schema is not None:
+            from vllm.sampling_params import StructuredOutputsParams
+
+            structured["structured_outputs"] = StructuredOutputsParams(json=json_schema)
         params = SamplingParams(
             temperature=min(1.0, temperature + 0.1 * attempt),
             top_p=top_p,
             top_k=top_k,
+            min_p=min_p,
             presence_penalty=presence_penalty,
             repetition_penalty=repetition_penalty,
             max_tokens=max_tokens,
+            **structured,
         )
         outputs = engine.model.generate(
             [rendered[index] for index in pending], params
@@ -135,9 +154,16 @@ def run_translation_stage(
     retry: int = 3,
     enable_thinking: bool = False,
     prompt_version: str = "codeblock",
+    min_p: float = 0.0,
 ) -> dict:
-    if prompt_version not in {"legacy", "codeblock"}:
-        raise ValueError("prompt_version must be 'legacy' or 'codeblock'")
+    parse_direct_json = partial(extract_json_translation_response, explicit_analysis=False)
+    parsers = {
+        "legacy": extract_legacy_translation_response,
+        "codeblock": extract_translation_response,
+        **dict.fromkeys(JSON_PROMPT_THINKING, parse_direct_json),
+    }
+    if prompt_version not in parsers:
+        raise ValueError(f"prompt_version must be one of {', '.join(parsers)}")
     src_langs, trg_langs = _normalize_languages(
         len(src_list), src_langs, trg_langs
     )
@@ -148,8 +174,7 @@ def run_translation_stage(
     results = _generate_with_retries(
         model,
         prompts,
-        (extract_legacy_translation_response
-         if prompt_version == "legacy" else extract_translation_response),
+        parsers[prompt_version],
         temperature=temperature,
         top_p=top_p,
         top_k=top_k,
@@ -157,7 +182,9 @@ def run_translation_stage(
         repetition_penalty=repetition_penalty,
         max_tokens=max_tokens,
         retry=retry,
-        enable_thinking=enable_thinking,
+        enable_thinking=JSON_PROMPT_THINKING.get(prompt_version, enable_thinking),
+        min_p=min_p,
+        json_schema=TRANSLATION_JSON_SCHEMA if prompt_version == "guided_json_no_thinking" else None,
     )
     return {
         "prompts": prompts,
@@ -192,6 +219,7 @@ def main(
     prompt_version: str = "codeblock",
     gpu_memory_utilization: float = 0.9,
     max_model_len: int = 32768,
+    min_p: float = 0.0,
 ):
     import pandas as pd
 
@@ -222,6 +250,7 @@ def main(
         retry=retry,
         enable_thinking=enable_thinking,
         prompt_version=prompt_version,
+        min_p=min_p,
     )
     items = []
     for index, row in frame.iterrows():
@@ -242,10 +271,11 @@ def main(
         "method": "inst_mt",
         "model_path": model_path,
         "settings": {
-            "enable_thinking": enable_thinking,
+            "enable_thinking": JSON_PROMPT_THINKING.get(prompt_version, enable_thinking),
             "temperature": temperature,
             "top_p": top_p,
             "top_k": top_k,
+            "min_p": min_p,
             "presence_penalty": presence_penalty,
             "repetition_penalty": repetition_penalty,
             "max_tokens": max_tokens,

@@ -129,6 +129,42 @@ def extract_post_edit_translation(response: str) -> Optional[str]:
     return post_edit_mt_text
 
 
+def extract_json_translation_response(
+    response: str, *, explicit_analysis: bool = True
+) -> Optional[dict[str, str]]:
+    """Extract a final JSON translation after analysis or as the entire answer.
+
+    Accept bare JSON and a JSON object enclosed in a trailing Markdown fence.
+    Decode from the end so earlier examples and braces inside strings are safe.
+    """
+    if not isinstance(response, str):
+        return None
+    response = response.strip()
+    fenced = response.endswith("```")
+    content = response[:-3].rstrip() if fenced else response
+    decoder = json.JSONDecoder()
+    for match in reversed(list(re.finditer(r"\{", content))):
+        try:
+            result, end = decoder.raw_decode(content, match.start())
+        except ValueError:
+            continue
+        if end != len(content) or not isinstance(result, dict):
+            continue
+        translation = result.get("translation")
+        if not isinstance(translation, str) or not translation.strip():
+            return None
+        analysis = content[:match.start()].rstrip()
+        if fenced:
+            opening = re.search(r"(?:^|\n)[ \t]*```(?:json)?[ \t]*$", analysis, re.IGNORECASE)
+            if opening is None:
+                return None
+            analysis = analysis[:opening.start()].strip()
+        if bool(analysis) != explicit_analysis:
+            return None
+        return {"analysis": analysis, "translation": translation.strip()}
+    return None
+
+
 def extract_translation_response(response: str) -> Optional[dict[str, str]]:
     """Validate instruct analysis and a fenced final translation."""
     if not isinstance(response, str):

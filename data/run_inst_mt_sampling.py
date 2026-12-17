@@ -25,6 +25,7 @@ def main(
     max_model_len: int = 32768,
     tensor_parallel_size: int = None,
     deduplicate: bool = True,
+    min_p: float = 0.0,
 ):
     """Sample translations per input row, optionally removing duplicate candidates."""
     if not output_path.endswith(".parquet"):
@@ -55,6 +56,7 @@ def main(
             temperature=temperature,
             top_p=top_p,
             top_k=top_k,
+            min_p=min_p,
             presence_penalty=presence_penalty,
             repetition_penalty=repetition_penalty,
             max_tokens=max_new_tokens,

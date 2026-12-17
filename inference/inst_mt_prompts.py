@@ -1,4 +1,13 @@
+import json
+
 from utils.config import LANG_MAP
+
+
+JSON_PROMPT_THINKING = {
+    "json_thinking": True,
+    "json_no_thinking": False,
+    "guided_json_no_thinking": False,
+}
 
 
 def _build_translation_prompt(
@@ -10,6 +19,22 @@ def _build_translation_prompt(
 ) -> str:
     source_lang = LANG_MAP.get(source_lang, source_lang)
     target_lang = LANG_MAP.get(target_lang, target_lang)
+    if prompt_version in JSON_PROMPT_THINKING:
+        return json.dumps({
+            "instruction": (
+                "Translate the complete source text from source_lang into target_lang. "
+                "Produce one faithful, complete, natural, and internally consistent "
+                "translation. Preserve relevant formatting and source information."
+            ),
+            "source_lang": source_lang,
+            "target_lang": target_lang,
+            "source_text": source_text,
+            "output_format": (
+                'Output only one JSON object of the form {"translation": "..."}. '
+                "Use a JSON string for the complete translation. Escape quotes and "
+                "newlines correctly."
+            ),
+        }, ensure_ascii=False, indent=2)
     if prompt_version == "legacy":
         return f"""Translate the complete source text from {source_lang} into {target_lang}.
 
@@ -31,7 +56,8 @@ Source text:
 {source_text}
 </source>"""
     if prompt_version != "codeblock":
-        raise ValueError("prompt_version must be 'legacy' or 'codeblock'")
+        supported = ", ".join(("legacy", "codeblock", *JSON_PROMPT_THINKING))
+        raise ValueError(f"prompt_version must be one of {supported}")
     return f"""Translate the complete source text from {source_lang} into {target_lang}.
 
 First analyze the source in detail, including its meaning, context, tone, ambiguities, terminology, entities, numbers, logical relationships, and relevant formatting. Then produce one faithful, complete, natural, and internally consistent translation. Do not add unsupported content or omit source information.

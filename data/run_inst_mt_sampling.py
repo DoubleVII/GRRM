@@ -19,7 +19,6 @@ def main(
     repetition_penalty: float = 1.0,
     max_new_tokens: int = 8192,
     retry: int = 3,
-    enable_thinking: bool = False,
     prompt_version: str = "codeblock",
     gpu_memory_utilization: float = 0.9,
     max_model_len: int = 32768,
@@ -61,7 +60,6 @@ def main(
             repetition_penalty=repetition_penalty,
             max_tokens=max_new_tokens,
             retry=retry,
-            enable_thinking=enable_thinking,
             prompt_version=prompt_version,
         )
         translations = out["translations"]

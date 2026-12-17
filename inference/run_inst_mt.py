@@ -152,7 +152,6 @@ def run_translation_stage(
     repetition_penalty: float = 1.0,
     max_tokens: int = 8192,
     retry: int = 3,
-    enable_thinking: bool = False,
     prompt_version: str = "codeblock",
     min_p: float = 0.0,
 ) -> dict:
@@ -182,7 +181,7 @@ def run_translation_stage(
         repetition_penalty=repetition_penalty,
         max_tokens=max_tokens,
         retry=retry,
-        enable_thinking=JSON_PROMPT_THINKING.get(prompt_version, enable_thinking),
+        enable_thinking=JSON_PROMPT_THINKING.get(prompt_version, False),
         min_p=min_p,
         json_schema=TRANSLATION_JSON_SCHEMA if prompt_version == "guided_json_no_thinking" else None,
     )
@@ -215,7 +214,6 @@ def main(
     repetition_penalty: float = 1.0,
     max_tokens: int = 8192,
     retry: int = 3,
-    enable_thinking: bool = False,
     prompt_version: str = "codeblock",
     gpu_memory_utilization: float = 0.9,
     max_model_len: int = 32768,
@@ -248,7 +246,6 @@ def main(
         repetition_penalty=repetition_penalty,
         max_tokens=max_tokens,
         retry=retry,
-        enable_thinking=enable_thinking,
         prompt_version=prompt_version,
         min_p=min_p,
     )
@@ -271,7 +268,7 @@ def main(
         "method": "inst_mt",
         "model_path": model_path,
         "settings": {
-            "enable_thinking": JSON_PROMPT_THINKING.get(prompt_version, enable_thinking),
+            "enable_thinking": JSON_PROMPT_THINKING.get(prompt_version, False),
             "temperature": temperature,
             "top_p": top_p,
             "top_k": top_k,

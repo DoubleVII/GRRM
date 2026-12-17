@@ -183,7 +183,6 @@ def run_reranking_eval_core(
     presence_penalty: float = 0.0,
     repetition_penalty: float = 1.0,
     retry: int = 3,
-    enable_thinking: bool = False,
     prompt_version: str = "codeblock",
     **kwargs,
 ):
@@ -246,6 +245,7 @@ def run_reranking_eval_core(
         if sampling_n == 1:
             mt_responses = [[r] for r in mt_responses]
     else:
+        from inference.inst_mt_prompts import JSON_PROMPT_THINKING
         from inference.run_inst_mt import init_inst_model, run_translation_stage
 
         if sampling_n < 1:
@@ -272,7 +272,6 @@ def run_reranking_eval_core(
             repetition_penalty=repetition_penalty,
             max_tokens=max_new_tokens,
             retry=retry,
-            enable_thinking=enable_thinking,
             prompt_version=prompt_version,
         )
         translations = [
@@ -452,7 +451,7 @@ def run_reranking_eval_core(
                         "presence_penalty": presence_penalty,
                         "repetition_penalty": repetition_penalty,
                         "retry": retry,
-                        "enable_thinking": enable_thinking,
+                        "enable_thinking": JSON_PROMPT_THINKING.get(prompt_version, False),
                         "prompt_version": prompt_version,
                     }
                     if translation_backend == "inst"
@@ -490,7 +489,7 @@ def run_reranking_eval_core(
                 "presence_penalty": presence_penalty,
                 "repetition_penalty": repetition_penalty,
                 "retry": retry,
-                "enable_thinking": enable_thinking,
+                "enable_thinking": JSON_PROMPT_THINKING.get(prompt_version, False),
                 "prompt_version": prompt_version,
             }
         )

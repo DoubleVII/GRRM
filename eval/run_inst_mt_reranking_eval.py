@@ -1,7 +1,6 @@
 from typing import Optional
 
 from eval.mt_reranking_eval_core import run_reranking_eval_core
-from inference.run_oss_diverse_mt import normalize_bool
 
 
 def main(
@@ -27,11 +26,9 @@ def main(
     presence_penalty: float = 0.0,
     repetition_penalty: float = 1.0,
     retry: int = 3,
-    enable_thinking: bool = False,
     prompt_version: str = "codeblock",
     **kwargs,
 ):
-    enable_thinking = normalize_bool(enable_thinking, "enable_thinking")
     return run_reranking_eval_core(
         data_id=data_id,
         model_path=model_path,
@@ -57,7 +54,6 @@ def main(
         presence_penalty=presence_penalty,
         repetition_penalty=repetition_penalty,
         retry=retry,
-        enable_thinking=enable_thinking,
         prompt_version=prompt_version,
         **kwargs,
     )

@@ -1,7 +1,8 @@
 """Generate and freeze one instruct translation per dataset row."""
 from pathlib import Path
 
-from utils.hard_protocol import normalize_bool, output_paths, parse_data_ids, save
+from inference.inst_mt_prompts import JSON_PROMPT_THINKING
+from utils.hard_protocol import output_paths, parse_data_ids, save
 
 
 def load_items(data_id, data_dir=None, max_samples=0):
@@ -64,19 +65,19 @@ def make_candidates(items, model_path, model=None, vllm_kwargs=None, **options):
 
 def main(data_id, output_dir, model_path, data_dir=None, max_samples=0,
          temperature=0.9, top_p=1.0, max_tokens=8192, retry=3,
-         enable_thinking=False, prompt_version="codeblock", vllm_kwargs=None):
+         prompt_version="codeblock", vllm_kwargs=None):
     data_ids = parse_data_ids(data_id)
     paths = output_paths(data_ids, output_dir, "candidates")
     if retry < 0:
         raise ValueError("retry must be nonnegative")
     options = dict(temperature=temperature, top_p=top_p, max_tokens=max_tokens,
-                   retry=retry, enable_thinking=normalize_bool(enable_thinking),
-                   prompt_version=prompt_version)
+                   retry=retry, prompt_version=prompt_version)
     items = load_items(data_ids, data_dir, max_samples)
     output = make_candidates(items, model_path, vllm_kwargs=vllm_kwargs, **options)
     for did, path in paths.items():
         save(path, "candidates", dict(model_path=model_path, data_id=did,
-             data_dir=data_dir, max_samples=max_samples, vllm_kwargs=vllm_kwargs, **options),
+             data_dir=data_dir, max_samples=max_samples, vllm_kwargs=vllm_kwargs,
+             enable_thinking=JSON_PROMPT_THINKING.get(prompt_version, False), **options),
              [item for item in output if item["data_id"] == did])
 
 

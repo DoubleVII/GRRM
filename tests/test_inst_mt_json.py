@@ -127,7 +127,7 @@ class JsonTranslationTests(unittest.TestCase):
                 }
             ):
                 main(str(source), str(output), 'fake-model', sampling_n=2, deduplicate=False,
-                     prompt_version='guided_json_no_thinking', enable_thinking=True, min_p=0.0, retry=1)
+                     prompt_version='guided_json_no_thinking', min_p=0.0, retry=1)
             self.assertEqual(pd.read_parquet(output).mt_sampling_text.iloc[0].tolist(), ['你好', '您好'])
         self.assertEqual(len(calls[0][0]), 2)
         self.assertEqual(len(calls[1][0]), 1)

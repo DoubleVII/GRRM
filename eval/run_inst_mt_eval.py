@@ -10,8 +10,8 @@ from eval.run_mt_eval import (
     run_oss_SQM,
     save_results_to_json,
 )
+from inference.inst_mt_prompts import JSON_PROMPT_THINKING
 from inference.run_inst_mt import init_inst_model, run_translation_stage
-from inference.run_oss_diverse_mt import normalize_bool
 from utils.helpers import load_datasets_from_dir
 
 
@@ -42,14 +42,12 @@ def main(
     save_results: bool = False,
     data_dir: Optional[str] = None,
     retry: int = 3,
-    enable_thinking: bool = False,
     prompt_version: str = "codeblock",
     **kwargs,
 ):
     """Evaluate ordinary instruct translation with the standard MT metrics."""
     if runs < 1:
         raise ValueError("runs must be at least 1")
-    enable_thinking = normalize_bool(enable_thinking, "enable_thinking")
     data_ids = _parse_data_ids(data_id)
     if data_dir:
         frame, boundaries, per_id = load_datasets_from_dir(data_ids, data_dir)
@@ -71,7 +69,6 @@ def main(
         repetition_penalty=repetition_penalty,
         max_tokens=max_new_tokens,
         retry=retry,
-        enable_thinking=enable_thinking,
         prompt_version=prompt_version,
     )
     raw_predictions = inference["translations"]
@@ -159,7 +156,7 @@ def main(
             "prompt_type": "inst-step-by-step",
             "prompt_version": prompt_version,
             "data_dir": data_dir,
-            "enable_thinking": enable_thinking,
+            "enable_thinking": JSON_PROMPT_THINKING.get(prompt_version, False),
             "retry": retry,
         },
         metric_none,

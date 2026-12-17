@@ -45,16 +45,21 @@ class JsonTranslationTests(unittest.TestCase):
 
     def test_json_source_roundtrip(self):
         source = 'Line 1\n"quotes", {braces}, ``` and </source>'
-        payload = json.loads(build_translation_prompt('en', 'zh', source, 'guided_json_no_thinking'))
-        self.assertEqual(payload['source_text'], source)
-        self.assertIn('Output only one JSON object', payload['output_format'])
+        for version in ('json_thinking', 'json_no_thinking', 'guided_json_no_thinking'):
+            with self.subTest(version=version):
+                prompt = build_translation_prompt('en', 'zh', source, version)
+                instructions, payload = prompt.split('\n\nInput JSON:\n', 1)
+                self.assertEqual(json.loads(payload), {
+                    'source_lang': 'English', 'target_lang': 'Chinese', 'source_text': source,
+                })
+                self.assertIn('Translate the complete source text', instructions)
+                self.assertIn('Output only one JSON object', instructions)
+                self.assertNotIn('analyze', instructions)
 
     def test_json_thinking_translation_stage_extracts_only_final_answer(self):
         def render(messages, **kwargs):
-            prompt = json.loads(messages[0]['content'])
+            prompt = json.loads(messages[0]['content'].split('\n\nInput JSON:\n', 1)[1])
             self.assertEqual(prompt['source_text'], 'Hello')
-            self.assertIn('Output only one JSON object', prompt['output_format'])
-            self.assertNotIn('analyze', prompt['instruction'])
             self.assertTrue(kwargs['enable_thinking'])
             return messages[0]['content']
 
@@ -80,11 +85,6 @@ class JsonTranslationTests(unittest.TestCase):
         self.assertTrue(all(not analysis for analysis in result['analyses']))
 
     def test_json_no_thinking_accepts_direct_answer(self):
-        prompt = json.loads(build_translation_prompt('en', 'zh', 'Hello', 'json_no_thinking'))
-        self.assertEqual(prompt['source_text'], 'Hello')
-        self.assertIn('Output only one JSON object', prompt['output_format'])
-        self.assertNotIn('analyze', prompt['instruction'])
-
         def render(messages, **kwargs):
             self.assertFalse(kwargs['enable_thinking'])
             return messages[0]['content']
@@ -111,7 +111,8 @@ class JsonTranslationTests(unittest.TestCase):
             return [SimpleNamespace(outputs=[SimpleNamespace(text=value, token_ids=[1])]) for value in values]
 
         def render(messages, **kwargs):
-            self.assertEqual(json.loads(messages[0]['content'])['source_text'], 'Hello')
+            prompt = json.loads(messages[0]['content'].split('\n\nInput JSON:\n', 1)[1])
+            self.assertEqual(prompt['source_text'], 'Hello')
             self.assertFalse(kwargs['enable_thinking'])
             return messages[0]['content']
 

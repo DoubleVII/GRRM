@@ -9,6 +9,15 @@ JSON_PROMPT_THINKING = {
     "guided_json_no_thinking": False,
 }
 
+JSON_TRANSLATION_INSTRUCTIONS = (
+    "Translate the complete source text from source_lang into target_lang. "
+    "Produce one faithful, complete, natural, and internally consistent "
+    "translation. Preserve relevant formatting and source information.\n\n"
+    'Output only one JSON object of the form {"translation": "..."}. '
+    "Use a JSON string for the complete translation. Escape quotes and "
+    "newlines correctly."
+)
+
 
 def _build_translation_prompt(
     source_lang: str,
@@ -20,21 +29,12 @@ def _build_translation_prompt(
     source_lang = LANG_MAP.get(source_lang, source_lang)
     target_lang = LANG_MAP.get(target_lang, target_lang)
     if prompt_version in JSON_PROMPT_THINKING:
-        return json.dumps({
-            "instruction": (
-                "Translate the complete source text from source_lang into target_lang. "
-                "Produce one faithful, complete, natural, and internally consistent "
-                "translation. Preserve relevant formatting and source information."
-            ),
+        payload = json.dumps({
             "source_lang": source_lang,
             "target_lang": target_lang,
             "source_text": source_text,
-            "output_format": (
-                'Output only one JSON object of the form {"translation": "..."}. '
-                "Use a JSON string for the complete translation. Escape quotes and "
-                "newlines correctly."
-            ),
         }, ensure_ascii=False, indent=2)
+        return f"{JSON_TRANSLATION_INSTRUCTIONS}\n\nInput JSON:\n{payload}"
     if prompt_version == "legacy":
         return f"""Translate the complete source text from {source_lang} into {target_lang}.
 

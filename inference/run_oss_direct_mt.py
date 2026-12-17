@@ -1,5 +1,6 @@
 from typing import Optional, Union
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import partial
 import warnings
 
 from tqdm import tqdm
@@ -10,11 +11,17 @@ from inference.run_oss_diverse_mt import (
     _generate_with_retries,
     _prepare_inputs,
 )
-from utils.helpers import extract_translation_response
+from utils.helpers import extract_json_translation_response, extract_translation_response
+
+
+DIRECT_MT_PARSERS = {
+    "codeblock": extract_translation_response,
+    "json_thinking": partial(extract_json_translation_response, explicit_analysis=False),
+}
 
 
 def _run_remote(prompts, *, base_url, model_path, api_key, workers, timeout,
-                reasoning_effort, temperature, top_p, max_tokens, retry):
+                reasoning_effort, temperature, top_p, max_tokens, retry, parser):
     import httpx
 
     base_url = base_url.rstrip("/")
@@ -59,7 +66,7 @@ def _run_remote(prompts, *, base_url, model_path, api_key, workers, timeout,
                 message = response.json()["choices"][0]["message"]
                 text = message.get("content")
                 result = {
-                    "parsed": extract_translation_response(text),
+                    "parsed": parser(text),
                     "response": text,
                     "thinking": message.get("reasoning") or message.get("reasoning_content"),
                 }
@@ -95,11 +102,13 @@ def run_direct_stage(
     api_key: Optional[str] = None,
     workers: int = 16,
     timeout: float = 300.0,
+    prompt_version: str = "codeblock",
 ) -> dict:
     """Translate using offline vLLM or an OpenAI-compatible vLLM server.
 
     With base_url and no model_path, discover the server's sole served model.
     HTTP requests bypass environment proxies for direct access to the server.
+    With json_thinking, the final answer is JSON and reasoning is returned separately.
     """
     if retry < 0 or workers < 1 or timeout <= 0 or max_tokens < 1:
         raise ValueError("retry must be nonnegative; workers, timeout and max_tokens must be positive")
@@ -107,6 +116,9 @@ def run_direct_stage(
         raise ValueError("reasoning_effort must be one of: low, medium, high, None")
     if base_url and model is not None:
         raise ValueError("model and base_url cannot be used together")
+    if prompt_version not in DIRECT_MT_PARSERS:
+        raise ValueError(f"prompt_version must be one of: {', '.join(DIRECT_MT_PARSERS)}")
+    parser = DIRECT_MT_PARSERS[prompt_version]
     n = len(src_list)
     src_langs = [src_langs] * n if isinstance(src_langs, str) else src_langs
     trg_langs = [trg_langs] * n if isinstance(trg_langs, str) else trg_langs
@@ -114,7 +126,7 @@ def run_direct_stage(
         raise ValueError("All input lists must have the same length")
 
     prompts = [
-        build_translation_prompt(src_lang, trg_lang, source, prompt_version="codeblock")
+        build_translation_prompt(src_lang, trg_lang, source, prompt_version=prompt_version)
         for source, src_lang, trg_lang in zip(src_list, src_langs, trg_langs)
     ]
     if not prompts:
@@ -124,6 +136,7 @@ def run_direct_stage(
             prompts, base_url=base_url, model_path=model_path, api_key=api_key,
             workers=workers, timeout=timeout, reasoning_effort=reasoning_effort,
             temperature=temperature, top_p=top_p, max_tokens=max_tokens, retry=retry,
+            parser=parser,
         )
     else:
         llm = init_oss_model(model_path or "openai/gpt-oss-120b") if model is None else model
@@ -131,7 +144,7 @@ def run_direct_stage(
         results = _generate_with_retries(
             llm,
             _prepare_inputs(prompts, encoding, reasoning_effort),
-            extract_translation_response,
+            parser,
             encoding,
             temperature=temperature,
             top_p=top_p,

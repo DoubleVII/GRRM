@@ -7,7 +7,7 @@ import warnings
 import fire
 import pandas as pd
 
-from inference.run_oss_direct_mt import run_direct_stage
+from inference.run_oss_direct_mt import DIRECT_MT_PARSERS, run_direct_stage
 from inference.run_oss_SQM import init_oss_model
 
 
@@ -30,10 +30,12 @@ def main(
     timeout: float = 300.0,
     vllm_kwargs: Optional[dict] = None,
     deduplicate: bool = True,
+    prompt_version: str = "codeblock",
 ):
     """Use base_url for remote inference; omit it to load an offline vLLM model.
 
     vllm_kwargs forwards model initialization options to offline vLLM.
+    prompt_version selects codeblock or json_thinking output.
     Failed parses are omitted, so exhausted retries or deduplication can leave
     fewer than sampling_n candidates (including an empty list).
     """
@@ -43,6 +45,8 @@ def main(
         raise ValueError("sampling_n and workers must be positive")
     if retry < 0 or timeout <= 0 or max_new_tokens < 1:
         raise ValueError("retry must be nonnegative; timeout and max_new_tokens must be positive")
+    if prompt_version not in DIRECT_MT_PARSERS:
+        raise ValueError(f"prompt_version must be one of: {', '.join(DIRECT_MT_PARSERS)}")
     df = pd.read_parquet(data_path)
     missing = sorted({src_key, src_lang_key, trg_lang_key} - set(df.columns))
     if missing:
@@ -66,6 +70,7 @@ def main(
             model=model, model_path=model_path, base_url=base_url, api_key=api_key,
             reasoning_effort=reasoning_effort, temperature=temperature, top_p=top_p,
             max_tokens=max_new_tokens, retry=retry, workers=workers, timeout=timeout,
+            prompt_version=prompt_version,
         )
         translations = out["translations"]
         expected = len(df) * sampling_n

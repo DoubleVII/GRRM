@@ -1,14 +1,14 @@
 import json
+from importlib.util import find_spec
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from inference.candidate_error_prompts import build_critical_prompt, CRITICAL_VARIANTS as VARIANTS, MINOR_VARIANTS
+from inference.candidate_error_prompts import build_prediction_prompt
 from inference.run_inst_candidate_error_prediction import predict
 from utils.candidate_error_response import validate_compact
 from tests.test_qwen_candidate_error import item, output
-from scripts.experiment_qwen_critical import major_gate
 from eval.candidate_error_core import aggregate
 from data.merge_run_oss_candidate_error_matching import prepare_rows
 from utils.candidate_error_protocol import identity
@@ -46,19 +46,16 @@ class CriticalPromptTests(unittest.TestCase):
         self.assertEqual(audit['matching_failed'], 1)
         self.assertEqual(audit['matching_rescued'], 0)
 
-    def test_all_prompts_are_isolated_and_have_explicit_analysis(self):
-        for variant in VARIANTS:
-            prompt = build_critical_prompt(item(), variant)
-            self.assertNotIn('SECRET_REF', prompt)
-            self.assertNotIn('SECRET_COMMENT', prompt)
-            context = json.loads(prompt.rsplit('\nNow check this translation:\n', 1)[1])
-            self.assertEqual(set(context), {'src_text', 'candidate', 'src_lang', 'trg_lang'})
-            self.assertIn('# Analysis', prompt)
-            if 'combined' in variant or variant == 'critical_recall':
-                self.assertIn('Do not impose', prompt)
-            if variant in MINOR_VARIANTS:
-                self.assertIn('BOTH major and minor', prompt)
-                self.assertIn('score retains the SAME event', prompt)
+    def test_combined_prompt_is_isolated_and_requires_analysis(self):
+        prompt = build_prediction_prompt(item(), 'critical_combined_minor')
+        self.assertNotIn('SECRET_REF', prompt)
+        self.assertNotIn('SECRET_COMMENT', prompt)
+        context = json.loads(prompt.rsplit('\nNow check this translation:\n', 1)[1])
+        self.assertEqual(set(context), {'src_text', 'candidate', 'src_lang', 'trg_lang'})
+        self.assertIn('# Analysis', prompt)
+        self.assertIn('Do not impose', prompt)
+        self.assertIn('BOTH major and minor', prompt)
+        self.assertIn('score retains the SAME event', prompt)
 
     def test_optional_severity_preserves_minor_and_major_event_score(self):
         value = output(score=2)
@@ -79,11 +76,14 @@ class CriticalPromptTests(unittest.TestCase):
             return [{'parsed': validators[0](value)}]
         with tempfile.TemporaryDirectory() as tmp:
             with patch('inference.hard_generation.generate', side_effect=fake_generate):
-                records = predict([item()], 'model', prompt_variant='critical_minor',
+                records = predict([item()], 'model', prompt_variant='critical_combined_minor',
                                   model=object())
             self.assertEqual(records[0]['result']['spans'][0]['severity'], 'minor')
 
+    @unittest.skipUnless(find_spec('scripts.experiment_qwen_critical'), 'Historical experiment script unavailable')
     def test_major_gate_preserves_edges_and_all_error_cost_is_separate(self):
+        from scripts.experiment_qwen_critical import major_gate
+
         major = dict(source_span='a', source_start=0, source_end=1, severity='major', confidence=.9)
         minor = dict(source_span='b', source_start=1, source_end=2, severity='minor', confidence=.2)
         row = dict(id='x', item={'src_text': 'ab'}, predicted=[minor, major], gold=[major, minor],

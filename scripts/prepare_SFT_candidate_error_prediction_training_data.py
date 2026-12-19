@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from inference.candidate_error_prompts import build_prediction_prompt
+from inference.candidate_error_prompts import build_prediction_prompt, check_prompt_variant
 from utils.candidate_error_protocol import SOURCE_KEYS, identity
 from utils.candidate_error_response import parse_response, validate_compact
 from utils.helpers import split_thinking, validate_think_tag
@@ -41,9 +41,7 @@ def build_records(rows, tokenizer, *, max_length=32768,
     validate_think_tag(think_tag)
     if type(max_length) is not int or max_length < 1:
         raise ValueError('max_length must be a positive integer')
-    # Reject invalid prompt options even if every teacher record is filtered out.
-    build_prediction_prompt(dict(src_text='check', candidate='check', src_lang='en',
-                                 trg_lang='zh'), prompt_variant, scoring='score10')
+    check_prompt_variant(prompt_variant)
     records, counts = [], Counter()
     for row in rows:
         counts['total'] += 1
@@ -61,9 +59,9 @@ def build_records(rows, tokenizer, *, max_length=32768,
         except KeyError:
             counts['invalid_item'] += 1
             continue
-        # Historical `probability` prompts also use score10; explicit probability01 does not.
+        # Older artifacts saved the generation scale as a config option.
         config = row.get('config') or {}
-        if config.get('scoring') not in ('score10', 'probability'):
+        if config.get('scoring', 'score10') not in ('score10', 'probability'):
             counts['unsupported_scoring'] += 1
             continue
         generation = row.get('generation') or {}
@@ -74,7 +72,7 @@ def build_records(rows, tokenizer, *, max_length=32768,
         if not isinstance(response, str) or not response.strip():
             counts['invalid_response'] += 1
             continue
-        parsed = validate_compact(parse_response(response), item, scale=10, allow_minor=True)
+        parsed = validate_compact(parse_response(response), item, allow_minor=True)
         if parsed is None:
             counts['invalid_response'] += 1
             continue
@@ -87,7 +85,7 @@ def build_records(rows, tokenizer, *, max_length=32768,
             continue
         messages = [
             dict(role='user', content=build_prediction_prompt(
-                item, prompt_variant, scoring='score10')),
+                item, prompt_variant)),
             dict(role='assistant', content=assistant),
         ]
         length = len(tokenizer.apply_chat_template(

@@ -4,7 +4,7 @@ from utils.hard_protocol import normalize_bool
 
 
 def predict(items: list[dict], model_path: str, *,
-            scoring: str = 'probability', prompt_variant: str = 'auto',
+            prompt_variant: str = 'critical_micro',
             temperature: float = 0.6, top_p: float = 1.0, max_tokens: int = 8192,
             retry: int = 2, enable_thinking: bool | str = False,
             model=None, vllm_kwargs: dict | None = None,
@@ -15,9 +15,7 @@ def predict(items: list[dict], model_path: str, *,
     Args:
         items: Candidate dictionaries containing identity, source, translation and languages.
         model_path: Local weights path, or served model name when base_url is supplied.
-        scoring: probability (historical normalized confidence), score10, or probability01;
-            legacy additionally supports severity and categorical. Validity depends on the variant.
-        prompt_variant: Default: auto resolves to compact_analysis.
+        prompt_variant: Default: critical_micro.
         temperature: First-attempt temperature; retries increase it by 0.1, capped at 1.
         top_p: Nucleus sampling probability.
         max_tokens: Maximum generated tokens per request.
@@ -30,11 +28,11 @@ def predict(items: list[dict], model_path: str, *,
         workers: Concurrent online requests; local inference submits all requests together.
         format_feedback: Add format guidance on online retries; unused for local generation.
 
-    Parsing and validation are selected internally from prompt_variant and scoring.
+    Parsing and validation are selected internally for the 0–10 output format.
     """
     enable_thinking = normalize_bool(enable_thinking)
     return predict_candidates(
-        items, model_path, backend='inst', scoring=scoring, prompt_variant=prompt_variant,
+        items, model_path, backend='inst', prompt_variant=prompt_variant,
         temperature=temperature, top_p=top_p, max_tokens=max_tokens, retry=retry,
         enable_thinking=enable_thinking, model=model,
         vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,

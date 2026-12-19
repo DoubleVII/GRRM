@@ -6,12 +6,12 @@ from utils.jsonl import write_jsonl
 
 
 def main(input_file, output_path, model_path, data_id=None, candidate_model='provided',
-         src_lang=None, trg_lang=None, max_samples=0, scoring='probability',
+         src_lang=None, trg_lang=None, max_samples=0,
          base_url=None, workers=8, temperature=0.6, max_tokens=8192, retry=2,
-         vllm_kwargs=None, prompt_variant='auto', top_p=1.0, enable_thinking=False):
+         vllm_kwargs=None, prompt_variant='critical_micro', top_p=1.0, enable_thinking=False):
     enable_thinking = normalize_bool(enable_thinking)
     items = load_items(input_file, data_id, candidate_model, False, src_lang, trg_lang, max_samples)
-    rows = predict(items, model_path, scoring=scoring,
+    rows = predict(items, model_path,
                    base_url=base_url, workers=workers, temperature=temperature,
                    max_tokens=max_tokens, retry=retry, vllm_kwargs=vllm_kwargs,
                    prompt_variant=prompt_variant, top_p=top_p, enable_thinking=enable_thinking)

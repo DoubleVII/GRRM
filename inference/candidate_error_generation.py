@@ -74,7 +74,7 @@ def check_items(items):
         raise ValueError('Duplicate candidate identities')
 
 
-def run_requests(items, prompts, *, model_path, backend='inst', scoring='severity',
+def run_requests(items, prompts, *, model_path, backend='inst',
                  base_url=None, workers=8, validator_factory=None, model=None,
                  temperature=0.6, top_p=1.0, max_tokens=4096,
                  retry=2, reasoning_effort='medium', vllm_kwargs=None,
@@ -98,7 +98,7 @@ def run_requests(items, prompts, *, model_path, backend='inst', scoring='severit
                    response_format=response_format, enable_thinking=enable_thinking,
                    think_tag=think_tag)
     config = dict(version=VERSION, model_path=model_path, backend=backend,
-                  scoring=scoring, base_url=base_url, options=options)
+                  base_url=base_url, options=options)
     if not items:
         return []
     # Validate trace metadata before loading a model or spending generation tokens.
@@ -107,7 +107,7 @@ def run_requests(items, prompts, *, model_path, backend='inst', scoring='severit
     def validator(i):
         if validator_factory is not None:
             return validator_factory(i)
-        return lambda value: validate(value, items[i], scoring=scoring)
+        return lambda value: validate(value, items[i])
 
     if base_url:
         endpoints = base_url if isinstance(base_url, (list, tuple)) else [base_url]

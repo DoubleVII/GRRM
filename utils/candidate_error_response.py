@@ -124,27 +124,3 @@ def validate_compact(value, item, *, scale=10, allow_minor=False):
         return normalized
     except (ValueError, TypeError, KeyError, OverflowError):
         return None
-
-def validate_annotation(value, item):
-    if not isinstance(value, dict) or not isinstance(value.get('spans'), list):
-        return None
-    normalized = []
-    for raw in value['spans']:
-        if not isinstance(raw, dict):
-            return None
-        impact = raw.get('impact')
-        if type(impact) is not int or impact not in (1, 2, 3, 4):
-            return None
-        severity = 'major' if impact >= 3 else 'minor'
-        if 'severity' in raw and raw['severity'] != severity:
-            return None
-        normalized.append(dict(raw, severity=severity))
-    parsed = validate(dict(value, spans=normalized), item, scoring='probability')
-    if parsed is None:
-        return None
-    for raw, span in zip(value['spans'], parsed['spans']):
-        impact = raw.get('impact')
-        if type(impact) is not int or impact not in (1, 2, 3, 4):
-            return None
-        span['impact'] = impact
-    return parsed

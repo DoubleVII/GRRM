@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from inference.candidate_error_generation import online_one
-from inference.candidate_error_prompts import build_shared_prompt, BASE_VARIANTS as VARIANTS
+from inference.candidate_error_prompts import build_prediction_prompt, PROMPT_VARIANTS
 from inference.run_inst_candidate_error_prediction import predict
 from utils.candidate_error_response import parse_response, validate_compact
 
@@ -60,16 +60,16 @@ class QwenCandidateErrorTests(unittest.TestCase):
             self.assertIsNone(validate_compact(output(score=score), item()))
         self.assertIsNone(validate_compact({'spans': [output()['spans'][0], {}]}, item()))
         self.assertIsNone(validate_compact({'spans': [{'source_span': '５ dollars', 'score': 9}]}, item()))
-        self.assertEqual(validate_compact(output(score=.75), item(), scale=1)['spans'][0]['confidence'], .75)
+        self.assertIsNone(validate_compact(output(score=.75), item()))
         self.assertIsNone(validate_compact({'spans': [], 'SPANS': []}, item()))
 
     def test_no_privileged_input_in_any_prompt(self):
-        for variant in VARIANTS:
-            prompt = build_shared_prompt(item(), variant)
+        for variant in PROMPT_VARIANTS:
+            prompt = build_prediction_prompt(item(), variant)
             self.assertNotIn('SECRET_REF', prompt)
             self.assertNotIn('SECRET_COMMENT', prompt)
             self.assertIn(item()['candidate'], prompt)
-        compact = build_shared_prompt(item())
+        compact = build_prediction_prompt(item(), 'critical_micro')
         for field in ('occurrence', 'external_info_need', 'error_type'):
             self.assertNotIn(field, compact)
 
@@ -92,7 +92,7 @@ class QwenCandidateErrorTests(unittest.TestCase):
             self.assertEqual(kwargs['response_format'], 'candidate_relaxed')
             self.assertFalse(kwargs.get('json_mode', False))
             self.assertIn('# Analysis', prompts[0])
-            value = parse_prediction_response('Analysis\n```JSON\n'+json.dumps(output())+'\n```', kwargs['response_format'])
+            value = parse_prediction_response('Analysis\n```JSON\n'+json.dumps({'spans': [dict(output()['spans'][0], severity='major')]})+'\n```', kwargs['response_format'])
             return [{'parsed': validators[0](value)}]
         with tempfile.TemporaryDirectory() as tmp:
             with patch('inference.hard_generation.generate', side_effect=fake_generate):

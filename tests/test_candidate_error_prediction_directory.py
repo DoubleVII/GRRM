@@ -83,8 +83,7 @@ class PredictionDirectoryTests(unittest.TestCase):
                 call.assert_called_once()
                 options = call.call_args.kwargs
                 self.assertEqual(options['max_tokens'], 8192)
-                self.assertEqual(options['scoring'], 'probability' if module is inst else 'score10')
-                self.assertEqual(options['prompt_variant'], 'auto' if module is inst else 'critical_micro_fit')
+                self.assertEqual(options['prompt_variant'], 'critical_micro' if module is inst else 'critical_micro_fit')
                 self.assertIs(options['enable_thinking'], False)
                 if module is sft:
                     self.assertEqual(options['think_tag'], 'think')
@@ -102,7 +101,7 @@ class PredictionDirectoryTests(unittest.TestCase):
                 self.assertEqual(summary['input_digest'], digest(call.call_args.args[0]))
                 self.assertEqual(summary['options'], {
                     key: value for key, value in options.items()
-                    if key not in ('scoring', 'prompt_variant')})
+                    if key not in ('prompt_variant',)})
                 self.assertEqual([f['input_file'] for f in summary['files']],
                                  ['a.parquet', 'nested/b.parquet'])
                 file_summary = json.loads((root / 'out/nested/b/summary.json').read_text())
@@ -111,7 +110,7 @@ class PredictionDirectoryTests(unittest.TestCase):
     def test_explicit_options_and_correct_inference_interfaces(self):
         self.assertEqual(inst.predict.__module__, 'inference.run_inst_candidate_error_prediction')
         self.assertEqual(sft.predict.__module__, 'inference.run_candidate_error_prediction')
-        common = dict(scoring='score10', prompt_variant='critical_micro_fit',
+        common = dict(prompt_variant='critical_micro_fit',
                       base_url='http://localhost:8000/v1', workers=3, temperature=0.7,
                       max_tokens=1234, retry=4, vllm_kwargs={'tensor_parallel_size': 2})
         for module in (inst, sft):

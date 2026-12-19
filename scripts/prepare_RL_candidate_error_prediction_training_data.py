@@ -9,8 +9,7 @@ from collections import Counter
 from pathlib import Path
 
 import pandas as pd
-from inference.candidate_error_prompts import build_prediction_prompt
-from inference.inst_candidate_error_prompts import build_inst_prompt
+from inference.candidate_error_prompts import build_prediction_prompt, check_prompt_variant
 from utils.candidate_error_protocol import SOURCE_KEYS, identity, validate
 from utils.helpers import validate_think_tag
 from utils.jsonl import iter_jsonl_objects as load_annotation_file
@@ -36,18 +35,11 @@ def build_records(
         if prompt_variant is not None
         else ("critical_micro" if prompt_type == "inst" else "critical_micro_fit")
     )
-    if prompt_type == "inst" and prompt_variant not in (
-        "critical_combined_minor",
-        "critical_trimmed",
-        "critical_micro",
-    ):
-        raise ValueError("inst prompt_variant must be critical_combined_minor, critical_trimmed or critical_micro")
-    builder = build_inst_prompt if prompt_type == "inst" else build_prediction_prompt
+    check_prompt_variant(prompt_variant)
     if type(drop_unanchored_spans) is not bool:
         raise ValueError("drop_unanchored_spans must be a boolean")
     if type(max_samples) is not int or max_samples < 0:
         raise ValueError("max_samples must be a nonnegative integer")
-    builder(dict(src_text="check", candidate="check", src_lang="en", trg_lang="zh"), prompt_variant, scoring="score10")
     seen_ids = set() if seen_ids is None else seen_ids
     records, counts = [], Counter()
     for row in rows:
@@ -78,7 +70,7 @@ def build_records(
         if row.get("status") != "ok":
             counts["not_ok"] += 1
             continue
-        parsed = validate(row.get("result"), item, scoring="severity")
+        parsed = validate(row.get("result"), item)
         if parsed is None:
             counts["invalid_annotation"] += 1
             continue
@@ -116,7 +108,7 @@ def build_records(
             dict(
                 data_source="candidate_error_prediction",
                 ability="candidate_error_prediction",
-                prompt=[dict(role="user", content=builder(item, prompt_variant, scoring="score10"))],
+                prompt=[dict(role="user", content=build_prediction_prompt(item, prompt_variant))],
                 reward_model=dict(
                     style="rule", ground_truth=json.dumps(dict(spans=gold), ensure_ascii=False, allow_nan=False)
                 ),

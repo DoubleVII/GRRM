@@ -5,7 +5,7 @@ from inference.candidate_error_prediction import predict_candidates
 def predict(items: list[dict], model_path: str, *,
             prompt_variant: str = 'critical_combined_minor',
             sampling_kwargs: dict | None = None,
-            retry: int = 2, reasoning_effort: str = 'medium',
+            retry: int = 2, failure_mode: str = 'strict', reasoning_effort: str = 'medium',
             model=None, vllm_kwargs: dict | None = None,
             base_url: str | list[str] | None = None, workers: int = 8) -> list[dict]:
     """Predict with the OSS backend, returning one record per input in order.
@@ -19,6 +19,9 @@ def predict(items: list[dict], model_path: str, *,
             by 0.1 on validation retries, capped at 1. Defaults are 0.6 for temperature,
             1.0 for top_p, and 8192 for max_tokens.
         retry: Additional attempts for invalid responses.
+        failure_mode: strict leaves exhausted predictions failed. fallback accepts
+            the latest parseable JSON in fallback.raw_result, or returns empty spans
+            if no attempt contains parseable JSON.
         reasoning_effort: OSS reasoning budget: low, medium, or high.
         model: Existing local backend model instance; None loads model_path on demand.
         vllm_kwargs: Initialization arguments for the built-in local model loader;
@@ -30,6 +33,6 @@ def predict(items: list[dict], model_path: str, *,
     """
     return predict_candidates(
         items, model_path, backend='oss', prompt_variant=prompt_variant,
-        sampling_kwargs=sampling_kwargs, retry=retry,
+        sampling_kwargs=sampling_kwargs, retry=retry, failure_mode=failure_mode,
         reasoning_effort=reasoning_effort, model=model,
         vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers)

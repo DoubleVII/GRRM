@@ -7,7 +7,7 @@ from utils.helpers import validate_think_tag
 def predict(items: list[dict], model_path: str, *,
             prompt_variant: str = 'critical_micro_fit',
             sampling_kwargs: dict | None = None,
-            retry: int = 2, think_tag: str = 'think',
+            retry: int = 2, failure_mode: str = 'strict', think_tag: str = 'think',
             model=None, vllm_kwargs: dict | None = None,
             base_url: str | list[str] | None = None, workers: int = 8) -> list[dict]:
     """Predict with the SFT backend, returning one record per input in order.
@@ -21,6 +21,9 @@ def predict(items: list[dict], model_path: str, *,
             by 0.1 on validation retries, capped at 1. Defaults are 0.6 for temperature,
             1.0 for top_p, and 8192 for max_tokens.
         retry: Additional attempts for invalid responses.
+        failure_mode: strict leaves exhausted predictions failed. fallback accepts
+            the latest parseable JSON in fallback.raw_result, or returns empty spans
+            if no attempt contains parseable JSON.
         think_tag: Bare tag name used to extract thinking from generated text.
         model: Existing local backend model instance; None loads model_path on demand.
         vllm_kwargs: Initialization arguments for the built-in local model loader;
@@ -34,6 +37,6 @@ def predict(items: list[dict], model_path: str, *,
     check_prompt_variant(prompt_variant)
     return predict_candidates(
         items, model_path, backend='inst', prompt_variant=prompt_variant,
-        sampling_kwargs=sampling_kwargs, retry=retry,
+        sampling_kwargs=sampling_kwargs, retry=retry, failure_mode=failure_mode,
         think_tag=think_tag, model=model,
         vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers)

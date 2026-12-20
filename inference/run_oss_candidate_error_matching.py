@@ -3,7 +3,7 @@ import json
 
 from inference.candidate_error_generation import run_requests, check_items
 from utils.candidate_error_protocol import identity, SOURCE_KEYS
-from utils.span_matching import validate_pairs, location_edges
+from utils.span_matching import validate_pairs, location_edges, has_source_anchor
 
 
 def matching_prompt(item, predicted, gold):
@@ -77,7 +77,7 @@ def match(predictions, silver, model_path=None, *, match_mode='semantic', model=
             row.update(edges=location_edges(predicted, golden, match_mode), matching_status='ok')
             continue
         # Map filtered prompt indices back to original span indices.
-        pi = [i for i, span in enumerate(predicted) if span.get('source_start') is not None]
+        pi = [i for i, span in enumerate(predicted) if has_source_anchor(span)]
         gi = [i for i, span in enumerate(golden) if span.get('source_start') is not None]
         if not pi or not gi:
             continue

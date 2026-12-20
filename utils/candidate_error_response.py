@@ -1,30 +1,31 @@
-"""Relaxed prediction envelopes; grounded spans remain mandatory and failures explicit."""
+"""Prediction JSON extraction and compact span normalization."""
 import json
 import re
 import unicodedata
 
-from utils.candidate_error_protocol import validate
+from utils.candidate_error_protocol import locate
+
+
+def _response_candidates(text):
+    if not isinstance(text, str):
+        return
+    fences = list(re.finditer(r'```[ \t]*(?:json)?[ \t]*\r?\n(.*?)```', text, re.I | re.S))
+    if fences:
+        if '```' not in text[fences[-1].end():]:
+            yield fences[-1][1].strip()
+    elif '```' not in text:
+        text = text.strip()
+        yield text
+        # Only accept an object ending at the response's end.
+        yield from (text[i:].strip() for i, c in enumerate(text) if i and c == '{')
 
 
 def parse_response(text):
-    """Read the last output fence or a final JSON object after free-form analysis.
+    """Read a final JSON object containing spans from a prediction answer.
 
-    Do not salvage a malformed final fence using an earlier example/analysis object.
-    JSON syntax remains JSON: no eval, invented fields, or partial list recovery.
+    A malformed final fence takes precedence over earlier examples or analysis.
     """
-    if not isinstance(text, str):
-        return None
-    fences = list(re.finditer(r'```[ \t]*(?:json)?[ \t]*\r?\n(.*?)```', text, re.I | re.S))
-    if fences:
-        if '```' in text[fences[-1].end():]:
-            return None
-        candidates = [fences[-1][1].strip()]
-    else:
-        if '```' in text:
-            return None
-        # Only accept an object ending at the response's end (allow Markdown whitespace).
-        candidates = [text[i:].strip() for i, c in enumerate(text) if c == '{']
-    for candidate in candidates:
+    for candidate in _response_candidates(text):
         try:
             value = json.loads(candidate)
         except (ValueError, TypeError):
@@ -32,6 +33,19 @@ def parse_response(text):
         if isinstance(value, dict) and any(key(k) == 'spans' for k in value):
             return value
     return None
+
+
+def parse_fallback_response(text):
+    """Return whether the final answer contains complete JSON and its decoded value."""
+    for candidate in _response_candidates(text):
+        try:
+            value = json.loads(candidate)
+            # Keep fallback records serializable as standard JSON.
+            json.dumps(value, allow_nan=False)
+        except ValueError:
+            continue
+        return True, value
+    return False, None
 
 
 def key(value):
@@ -86,7 +100,7 @@ def grounded_quote(quote, text):
                            normalization='NFKC+casefold+ignore_whitespace')
 
 
-def validate_compact(value, item, *, scale=10, allow_minor=False):
+def validate_compact(value, item, *, scale=10, allow_minor=False, allow_unlocated=False):
     if not isinstance(value, dict):
         return None
     try:
@@ -98,7 +112,17 @@ def validate_compact(value, item, *, scale=10, allow_minor=False):
             if not isinstance(raw, dict):
                 return None
             s = fields(raw)
-            quote, adjustment = grounded_quote(s.get('sourcespan'), item['src_text'])
+            quote = s.get('sourcespan')
+            if not isinstance(quote, str) or not quote.strip():
+                return None
+            try:
+                canonical, adjustment = grounded_quote(quote, item['src_text'])
+                location = locate({'source_span': canonical}, 'source', item['src_text'])
+            except ValueError:
+                if not allow_unlocated:
+                    return None
+                location = dict(source_span=quote, source_start=None, source_end=None)
+                adjustment = None
             score = s.get('score')
             if isinstance(score, str):
                 score = float(score.strip())
@@ -114,13 +138,10 @@ def validate_compact(value, item, *, scale=10, allow_minor=False):
                 if not isinstance(severity, str) or severity.strip().casefold() not in ('major', 'minor'):
                     return None
                 severity = severity.strip().casefold()
-            spans.append(dict(source_span=quote, severity=severity, confidence=score / scale,
+            spans.append(dict(location, severity=severity, confidence=score / scale,
                               explanation=reason, error_type='other', external_info_need='unclear'))
             if adjustment:
                 normalizations.append(dict(span_index=index, **adjustment))
-        normalized = validate({'spans': spans}, item, scoring='probability')
-        if normalized is not None:
-            normalized['quote_normalizations'] = normalizations
-        return normalized
+        return dict(spans=spans, quote_normalizations=normalizations)
     except (ValueError, TypeError, KeyError, OverflowError):
         return None

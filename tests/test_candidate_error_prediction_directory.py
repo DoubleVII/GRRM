@@ -115,7 +115,8 @@ class PredictionDirectoryTests(unittest.TestCase):
         self.assertEqual(sft.predict.__module__, 'inference.run_candidate_error_prediction')
         common = dict(prompt_variant='critical_micro_fit',
                       base_url='http://localhost:8000/v1', workers=3, temperature=0.7,
-                      max_tokens=1234, retry=4, vllm_kwargs={'tensor_parallel_size': 2})
+                      max_tokens=1234, retry=4, failure_mode='fallback',
+                      vllm_kwargs={'tensor_parallel_size': 2})
         for module in (inst, sft):
             sampling = dict(temperature=0.4, top_k=20, min_p=0.0,
                             presence_penalty=0.0, repetition_penalty=1.1)
@@ -154,6 +155,28 @@ class PredictionDirectoryTests(unittest.TestCase):
             self.assertEqual([row['status'] for row in rows], ['ok', 'ok'])
             self.assertEqual({key: rows[0]['config']['options'][key] for key in expected},
                              expected)
+
+    def test_online_fallback_uses_final_answer_from_earlier_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.inputs(root / 'input')
+            input_path = root / 'input/a.parquet'
+            output_path = root / 'predictions.jsonl'
+            valid_span = dict(source_span='source', severity='major', score=8, reason='omitted')
+            answers = ['<think>analysis</think>' + json.dumps(dict(spans=[valid_span, {}])),
+                       'invalid final answer']
+            replies = [BytesIO(json.dumps(dict(choices=[dict(message=dict(content=answer))])).encode())
+                       for answer in answers]
+            with patch('inference.candidate_error_generation.urllib.request.urlopen',
+                       side_effect=replies) as send:
+                single_inst.main(input_path, output_path, 'test-model', max_samples=1,
+                                 base_url='http://test/v1', retry=1, failure_mode='fallback')
+            self.assertEqual(send.call_count, 2)
+            row, = read_jsonl(output_path)
+            self.assertEqual(row['acceptance'], 'relaxed')
+            self.assertEqual(row['fallback']['selected_attempt'], 0)
+            self.assertEqual(row['fallback']['raw_result'], dict(spans=[valid_span, {}]))
+            self.assertEqual(row['result']['spans'][0]['confidence'], 0.8)
 
     def test_inst_json_modes_online_and_offline(self):
         modes = (('json_thinking', True, False), ('json_no_thinking', False, False),

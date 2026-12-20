@@ -8,7 +8,7 @@ from copy import deepcopy
 from eval.candidate_error_core import (aggregate, average_precision, best_threshold, bootstrap,
     category_mapping, curve, location_edges, reliability, severity_confusion, count_item)
 from utils.candidate_error_protocol import read_jsonl, write_json, write_jsonl, digest, source_cluster
-from utils.span_matching import validate_pairs
+from utils.span_matching import has_source_anchor, validate_pairs
 
 
 def grouped(rows, threshold, scoring, mapping=None):
@@ -39,8 +39,8 @@ def report_rows(rows, scoring, threshold, mapping=None, n_bootstrap=2000):
         diagnostics[mode]=aggregate(alternate,threshold,scoring,mapping)
     working = aggregate(rows,threshold,scoring,mapping)
     return dict(overall=working,
-        pure_additions=dict(gold=sum(s.get('source_start') is None for r in rows for s in r['gold']),
-                            predicted=sum(s.get('source_start') is None for r in rows for s in r['predicted'])),
+        pure_additions=dict(gold=sum(not has_source_anchor(s) for r in rows for s in r['gold']),
+                            predicted=sum(not has_source_anchor(s) for r in rows for s in r['predicted'])),
         all_severities=aggregate(rows,threshold,scoring,mapping,major=False),
         all_severities_unfiltered=aggregate(rows,-1.,scoring,mapping,major=False),
         severity_confusion=severity_confusion(rows),curve=points,ap=average_precision(points),

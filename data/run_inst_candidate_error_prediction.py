@@ -7,10 +7,11 @@ from utils.jsonl import write_jsonl
 def main(input_file, output_path, model_path, data_id=None, candidate_model='provided',
          src_lang=None, trg_lang=None, max_samples=0,
          base_url=None, workers=8, temperature=0.6, max_tokens=8192, retry=2,
-         vllm_kwargs=None, prompt_variant='critical_micro', top_p=1.0, *, sampling_kwargs=None):
+         vllm_kwargs=None, prompt_variant='critical_micro', top_p=1.0, *, sampling_kwargs=None, failure_mode='strict'):
     items = load_items(input_file, data_id, candidate_model, False, src_lang, trg_lang, max_samples)
     rows = predict(items, model_path,
-                   base_url=base_url, workers=workers, retry=retry, vllm_kwargs=vllm_kwargs,
+                   base_url=base_url, workers=workers, retry=retry,
+                   failure_mode=failure_mode, vllm_kwargs=vllm_kwargs,
                    sampling_kwargs=(dict(temperature=temperature, top_p=top_p, max_tokens=max_tokens)
                                     | ({} if sampling_kwargs is None else sampling_kwargs)),
                    prompt_variant=prompt_variant)

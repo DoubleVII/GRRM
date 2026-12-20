@@ -5,6 +5,7 @@ import json
 from inference.run_oss_candidate_error_matching import match
 from utils.candidate_error_protocol import write_json, digest, source_cluster
 from utils.jsonl import write_jsonl
+from utils.span_matching import has_source_anchor
 
 
 def _read_upstream(path, prediction=False):
@@ -115,7 +116,7 @@ def main(predictions_dir, silver_dir, output_dir, model_path=None, data_ids=None
     if dry_run:
         rows = match(predictions, silver, match_mode='exact')
         pending = sum(not r['excluded_reason'] and
-                      any(s.get('source_start') is not None for s in r['predicted']) and
+                      any(has_source_anchor(s) for s in r['predicted']) and
                       any(s.get('source_start') is not None for s in r['gold']) for r in rows)
         summary = dict(audit_rows(rows), semantic_requests=pending)
         print(summary, flush=True)

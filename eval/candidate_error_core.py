@@ -2,11 +2,11 @@
 from collections import Counter, defaultdict
 import math
 import numpy as np
-from utils.span_matching import maximum_matching, iou, location_edges
+from utils.span_matching import maximum_matching, iou, location_edges, has_source_anchor
 
 
 def eligible(span, major=True):
-    return span.get('source_start') is not None and (not major or span['severity'] == 'major')
+    return has_source_anchor(span) and (not major or span['severity'] == 'major')
 
 
 def score(span, scoring, mapping=None):
@@ -42,7 +42,8 @@ def count_item(row, threshold, scoring, mapping=None, major=True):
     tp = len(maximum_matching(edges, len(chosen)))
     chars = set()
     for i in chosen:
-        chars.update(range(p[i]['source_start'], p[i]['source_end']))
+        if p[i].get('source_start') is not None:
+            chars.update(range(p[i]['source_start'], p[i]['source_end']))
     return dict(tp=tp, fp=len(chosen)-tp, fn=len(target)-tp, triggers=len(chosen),
                 covered_chars=len(chars), source_chars=len(row['item']['src_text']),
                 no_error=int(not target), no_error_alarm=int(not target and bool(chosen)),

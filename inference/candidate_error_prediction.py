@@ -5,13 +5,62 @@ from inference.candidate_error_prompts import (
 )
 from inference.inst_mt_prompts import JSON_PROMPT_THINKING
 from utils.candidate_error_protocol import identity
-from utils.candidate_error_response import validate_compact
+from utils.candidate_error_response import fields, parse_fallback_response, validate_compact
+from utils.helpers import split_thinking
+
+
+def _scorable_result(value, item):
+    raw_spans = value
+    if isinstance(value, dict):
+        try:
+            raw_spans = fields(value).get('spans')
+        except ValueError:
+            raw_spans = None
+    if isinstance(raw_spans, dict):
+        raw_spans = [raw_spans]
+
+    spans, normalizations = [], []
+    if isinstance(raw_spans, list):
+        for raw_span in raw_spans:
+            valid = validate_compact({'spans': [raw_span]}, item, allow_minor=True, allow_unlocated=True)
+            if valid is None:
+                continue
+            normalizations.extend(dict(change, span_index=len(spans))
+                                  for change in valid['quote_normalizations'])
+            spans.extend(valid['spans'])
+    return dict(spans=spans, quote_normalizations=normalizations)
+
+
+def _resolve_prediction(row, failure_mode, think_tag):
+    if row['status'] == 'ok':
+        return dict(row, acceptance='strict', strict_valid=True)
+    if failure_mode == 'strict':
+        return dict(row, acceptance='failed', strict_valid=False)
+
+    generation = row['generation']
+    attempts = list(enumerate(generation.get('attempts', []))) or [(None, generation)]
+    for index, attempt in reversed(attempts):
+        response = attempt.get('response')
+        if isinstance(response, dict):
+            content = response['choices'][0]['message'].get('content')
+            _, response = split_thinking(content, think_tag)
+        parsed, value = parse_fallback_response(response)
+        if parsed:
+            return dict(row, status='ok', acceptance='relaxed', strict_valid=False,
+                        result=_scorable_result(value, row['item']),
+                        fallback=dict(reason='strict_retries_exhausted',
+                                      selected_attempt=index, raw_result=value))
+    return dict(row, status='ok', acceptance='empty', strict_valid=False,
+                result=dict(spans=[], quote_normalizations=[]),
+                fallback=dict(reason='no_parseable_json', selected_attempt=None))
 
 
 def predict_candidates(items, model_path, *, backend, prompt_variant,
-                       sampling_kwargs=None, retry=2,
+                       sampling_kwargs=None, retry=2, failure_mode='strict',
                        reasoning_effort='medium', think_tag='think',
                        model=None, vllm_kwargs=None, base_url=None, workers=8):
+    if failure_mode not in ('strict', 'fallback'):
+        raise ValueError('failure_mode must be strict or fallback')
     sampling = {'max_tokens': 8192}
     if sampling_kwargs is not None:
         sampling |= sampling_kwargs
@@ -20,6 +69,7 @@ def predict_candidates(items, model_path, *, backend, prompt_variant,
     if not json_prompt:
         check_prompt_variant(prompt_variant)
     missing = [dict(id=identity(item), item=item, status='failed', result=None,
+                    acceptance='failed', strict_valid=False,
                     error='Missing candidate translation')
                for item in items if not isinstance(item.get('candidate'), str)]
     valid_items = [item for item in items if isinstance(item.get('candidate'), str)]
@@ -38,5 +88,6 @@ def predict_candidates(items, model_path, *, backend, prompt_variant,
         prompt_variant=prompt_variant if json_prompt else None,
         model=model, vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
         response_format='candidate_relaxed', validator_factory=validator)
-    by_id = {row['id']: row for row in result + missing}
+    by_id = {row['id']: _resolve_prediction(row, failure_mode, think_tag) for row in result}
+    by_id.update((row['id'], row) for row in missing)
     return [by_id[identity(item)] for item in items]

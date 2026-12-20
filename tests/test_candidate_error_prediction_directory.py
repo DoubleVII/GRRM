@@ -3,6 +3,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from data import merge_run_candidate_error_prediction as sft
 from data import merge_run_inst_candidate_error_prediction as inst
 from data import run_inst_candidate_error_prediction as single_inst
 from data import run_oss_candidate_error_prediction as single_oss
+from inference.candidate_error_prompts import SPAN_JSON_SCHEMA
 from utils.candidate_error_protocol import digest, identity, read_jsonl
 
 
@@ -31,7 +33,7 @@ class PredictionDirectoryTests(unittest.TestCase):
                     if backend == 'oss':
                         self.assertEqual(options['reasoning_effort'], 'high')
                     else:
-                        self.assertIs(options['enable_thinking'], True)
+                        self.assertEqual(options['prompt_variant'], 'json_thinking')
                         self.assertNotIn('reasoning_effort', options)
                     self.assertTrue(all('ref_text' not in item and 'comment' not in item
                                         for item in items))
@@ -40,11 +42,11 @@ class PredictionDirectoryTests(unittest.TestCase):
                             for item in items]
                 with patch.object(module, 'predict', side_effect=infer) as call:
                     rows = module.main(root / 'input/a.parquet', output, 'test-model',
-                                       **(dict(reasoning_effort='high') if backend == 'oss' else dict(enable_thinking=True)))
+                                       **(dict(reasoning_effort='high') if backend == 'oss' else dict(prompt_variant='json_thinking')))
                     self.assertEqual(read_jsonl(output), rows)
                     self.assertEqual(len(rows), 2)
                     rows = module.main(root / 'input/nested/b.parquet', output, 'test-model',
-                                       **(dict(reasoning_effort='high') if backend == 'oss' else dict(enable_thinking=True)))
+                                       **(dict(reasoning_effort='high') if backend == 'oss' else dict(prompt_variant='json_thinking')))
                     self.assertEqual(read_jsonl(output), rows)
                     self.assertEqual(len(rows), 1)
                     self.assertEqual(rows[0]['status'], 'failed')
@@ -85,7 +87,7 @@ class PredictionDirectoryTests(unittest.TestCase):
                 options = call.call_args.kwargs
                 self.assertEqual(options['sampling_kwargs']['max_tokens'], 8192)
                 self.assertEqual(options['prompt_variant'], 'critical_micro' if module is inst else 'critical_micro_fit')
-                self.assertIs(options['enable_thinking'], False)
+                self.assertNotIn('enable_thinking', options)
                 if module is sft:
                     self.assertEqual(options['think_tag'], 'think')
                 else:
@@ -117,7 +119,7 @@ class PredictionDirectoryTests(unittest.TestCase):
         for module in (inst, sft):
             sampling = dict(temperature=0.4, top_k=20, min_p=0.0,
                             presence_penalty=0.0, repetition_penalty=1.1)
-            extra = dict(top_p=0.8, enable_thinking='True', sampling_kwargs=sampling)
+            extra = dict(top_p=0.8, sampling_kwargs=sampling)
             if module is sft:
                 extra['think_tag'] = 'thinking'
             with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as directory:
@@ -126,7 +128,6 @@ class PredictionDirectoryTests(unittest.TestCase):
                 with patch.object(module, 'predict', side_effect=self.infer) as call:
                     module.main(root / 'input', root / 'out', 'test-model', **common, **extra)
                 expected = dict(common, **extra)
-                expected['enable_thinking'] = True
                 legacy = {key: expected.pop(key) for key in ('temperature', 'top_p', 'max_tokens')}
                 expected['sampling_kwargs'] = legacy | sampling
                 self.assertEqual(call.call_args.kwargs, expected)
@@ -153,6 +154,57 @@ class PredictionDirectoryTests(unittest.TestCase):
             self.assertEqual([row['status'] for row in rows], ['ok', 'ok'])
             self.assertEqual({key: rows[0]['config']['options'][key] for key in expected},
                              expected)
+
+    def test_inst_json_modes_online_and_offline(self):
+        modes = (('json_thinking', True, False), ('json_no_thinking', False, False),
+                 ('guided_json_no_thinking', False, True))
+        raw = json.dumps({'choices': [{'message': {'content': '{"spans":[]}'}}]}).encode()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.inputs(root / 'input')
+            for variant, thinking, guided in modes:
+                with self.subTest(variant=variant):
+                    with patch('inference.candidate_error_generation.urllib.request.urlopen',
+                               side_effect=lambda *_args, **_kwargs: BytesIO(raw)) as send:
+                        inst.main(root / 'input', root / ('online-' + variant), 'test-model',
+                                  base_url='http://test/v1', prompt_variant=variant)
+                    self.assertEqual(send.call_count, 2)
+                    body = json.loads(send.call_args.args[0].data)
+                    self.assertEqual(body['chat_template_kwargs'], {'enable_thinking': thinking})
+                    self.assertIn('Output only one JSON object', body['messages'][0]['content'])
+                    if guided:
+                        self.assertEqual(body['response_format']['json_schema']['schema'], SPAN_JSON_SCHEMA)
+                    else:
+                        self.assertNotIn('response_format', body)
+
+                    vllm = ModuleType('vllm')
+                    vllm.SamplingParams = SimpleNamespace
+                    sampling = ModuleType('vllm.sampling_params')
+                    sampling.StructuredOutputsParams = SimpleNamespace
+
+                    def render(messages, *, tokenize, add_generation_prompt, enable_thinking):
+                        self.assertIs(enable_thinking, thinking)
+                        return messages[0]['content']
+
+                    def generate(prompts, params):
+                        self.assertTrue(all('Output only one JSON object' in prompt for prompt in prompts))
+                        if guided:
+                            self.assertEqual(params.structured_outputs.json, SPAN_JSON_SCHEMA)
+                        else:
+                            self.assertFalse(hasattr(params, 'structured_outputs'))
+                        output = SimpleNamespace(text='{"spans":[]}', token_ids=[1], finish_reason='stop')
+                        return [SimpleNamespace(outputs=[output]) for _ in prompts]
+
+                    engine = SimpleNamespace(tokenizer=SimpleNamespace(apply_chat_template=render),
+                                             model=SimpleNamespace(generate=generate))
+                    with patch.dict('sys.modules', {'vllm': vllm, 'vllm.sampling_params': sampling}), \
+                         patch('inference.run_inst_mt.init_inst_model', return_value=engine):
+                        inst.main(root / 'input', root / ('offline-' + variant), 'test-model',
+                                  prompt_variant=variant)
+                    for backend in ('online-', 'offline-'):
+                        rows = read_jsonl(root / (backend + variant) / 'a/predictions.jsonl')
+                        self.assertEqual([row['status'] for row in rows], ['ok', 'ok'])
+                        self.assertIs(rows[0]['config']['options']['enable_thinking'], thinking)
 
     def test_invalid_inputs_fail_before_inference(self):
         for module in (inst, sft):

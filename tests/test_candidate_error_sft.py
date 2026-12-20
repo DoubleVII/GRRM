@@ -55,12 +55,12 @@ class CandidateErrorSftTests(unittest.TestCase):
     def test_offline_defaults_and_custom_configuration(self):
         def generate(prompts, validators, **kwargs):
             self.assertEqual(prompts, [build_prediction_prompt(item(), 'critical_micro_fit')])
-            self.assertEqual(kwargs['enable_thinking'], self.enabled)
+            self.assertIs(kwargs['enable_thinking'], False)
             self.assertEqual(kwargs['think_tag'], self.tag)
             return [dict(parsed=validators[0](answer(self.empty)))]
-        for self.enabled, self.tag, self.empty in ((False, 'think', False), (True, 'thinking', True)):
+        for self.tag, self.empty in (('think', False), ('thinking', True)):
             with patch('inference.hard_generation.generate', side_effect=generate):
-                options = {} if not self.enabled else dict(enable_thinking='true', think_tag=self.tag)
+                options = {} if self.tag == 'think' else dict(think_tag=self.tag)
                 rows = predict([item()], 'model', **options)
             self.assertEqual(rows[0]['status'], 'ok')
             if not self.empty:
@@ -69,16 +69,15 @@ class CandidateErrorSftTests(unittest.TestCase):
             predict([], 'model', think_tag='<think>')
 
     def test_online_tagged_and_separate_reasoning(self):
-        for enabled, message in (
-            (False, dict(content='<thinking>Compare.</thinking>' + json.dumps(answer()))),
-            (True, dict(content=json.dumps(answer()), reasoning_content='Compare.')),
+        for message in (
+            dict(content='<thinking>Compare.</thinking>' + json.dumps(answer())),
+            dict(content=json.dumps(answer()), reasoning_content='Compare.'),
         ):
             raw = io.BytesIO(json.dumps({'choices': [{'message': message}]}).encode())
             with patch('inference.candidate_error_generation.urllib.request.urlopen', return_value=raw) as call:
-                rows = predict([item()], 'model', base_url='http://test/v1',
-                               enable_thinking=enabled, think_tag='thinking')
+                rows = predict([item()], 'model', base_url='http://test/v1', think_tag='thinking')
             request = json.loads(call.call_args.args[0].data)
-            self.assertEqual(request['chat_template_kwargs'], {'enable_thinking': enabled})
+            self.assertEqual(request['chat_template_kwargs'], {'enable_thinking': False})
             self.assertEqual(rows[0]['generation']['thinking'], 'Compare.')
             self.assertEqual(rows[0]['status'], 'ok')
         raw = io.BytesIO(json.dumps({'choices': [{'message': {'content': 'invalid'}}]}).encode())

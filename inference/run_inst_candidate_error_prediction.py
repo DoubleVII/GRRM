@@ -1,12 +1,11 @@
 """Instruct candidate-error prediction over in-memory candidate dictionaries."""
 from inference.candidate_error_prediction import predict_candidates
-from utils.hard_protocol import normalize_bool
 
 
 def predict(items: list[dict], model_path: str, *,
             prompt_variant: str = 'critical_micro',
             sampling_kwargs: dict | None = None,
-            retry: int = 2, enable_thinking: bool | str = False,
+            retry: int = 2,
             model=None, vllm_kwargs: dict | None = None,
             base_url: str | list[str] | None = None, workers: int = 8,
             format_feedback: bool = False) -> list[dict]:
@@ -15,13 +14,14 @@ def predict(items: list[dict], model_path: str, *,
     Args:
         items: Candidate dictionaries containing identity, source, translation and languages.
         model_path: Local weights path, or served model name when base_url is supplied.
-        prompt_variant: Default: critical_micro.
+        prompt_variant: Default: critical_micro. json_thinking enables thinking
+            with a JSON-only final answer. json_no_thinking and guided_json_no_thinking
+            disable thinking. The guided variant also constrains generation to the span schema.
         sampling_kwargs: Generation options such as temperature, top_p, top_k, min_p,
             max_tokens, presence_penalty, and repetition_penalty. Temperature increases
             by 0.1 on validation retries, capped at 1. Defaults are 0.6 for temperature,
             1.0 for top_p, and 8192 for max_tokens.
         retry: Additional attempts for invalid responses.
-        enable_thinking: Enable thinking in the Instruct chat template.
         model: Existing local backend model instance; None loads model_path on demand.
         vllm_kwargs: Initialization arguments for the built-in local model loader;
             unused when model supplies the instance.
@@ -31,10 +31,8 @@ def predict(items: list[dict], model_path: str, *,
 
     Parsing and validation are selected internally for the 0–10 output format.
     """
-    enable_thinking = normalize_bool(enable_thinking)
     return predict_candidates(
         items, model_path, backend='inst', prompt_variant=prompt_variant,
         sampling_kwargs=sampling_kwargs, retry=retry,
-        enable_thinking=enable_thinking, model=model,
-        vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
+        model=model, vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
         format_feedback=format_feedback)

@@ -18,10 +18,9 @@ class PredictionInterfaceTests(unittest.TestCase):
             for name in ('sampling_kwargs', 'retry', 'model',
                          'vllm_kwargs', 'base_url', 'workers', 'format_feedback'):
                 self.assertIn(name, signature.parameters)
-            for name in ('temperature', 'top_p', 'max_tokens'):
+            for name in ('temperature', 'top_p', 'max_tokens', 'enable_thinking', 'json_schema'):
                 self.assertNotIn(name, signature.parameters)
         for entry in (sft, inst):
-            self.assertIn('enable_thinking', inspect.signature(entry).parameters)
             with self.assertRaises(TypeError):
                 entry([], 'test', reasoning_effort='high')
         self.assertIn('think_tag', inspect.signature(sft).parameters)
@@ -34,8 +33,9 @@ class PredictionInterfaceTests(unittest.TestCase):
 
     def test_options_reach_generation_and_parsing_stays_internal(self):
         for entry in (sft, inst, oss):
-            specific = dict(reasoning_effort='high') if entry is oss else dict(
-                enable_thinking='True')
+            specific = dict(reasoning_effort='high') if entry is oss else {}
+            if entry is inst:
+                specific['prompt_variant'] = 'json_thinking'
             if entry is sft:
                 specific['think_tag'] = 'thinking'
             model = object()
@@ -53,9 +53,16 @@ class PredictionInterfaceTests(unittest.TestCase):
             if entry is oss:
                 self.assertEqual(options['reasoning_effort'], 'high')
             else:
-                self.assertIs(options['enable_thinking'], True)
+                self.assertIs(options['enable_thinking'], entry is inst)
                 self.assertEqual(options['think_tag'], 'thinking' if entry is sft else 'think')
             self.assertEqual(rows[0]['status'], 'ok')
+
+    def test_json_variants_are_specific_to_inst_prediction(self):
+        for predict in (sft, oss):
+            for variant in ('json_thinking', 'json_no_thinking', 'guided_json_no_thinking'):
+                with self.subTest(predict=predict.__module__, variant=variant):
+                    with self.assertRaisesRegex(ValueError, 'prompt variant'):
+                        predict([], 'test', prompt_variant=variant)
 
 
 if __name__ == '__main__':

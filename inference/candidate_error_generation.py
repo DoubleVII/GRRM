@@ -4,18 +4,18 @@ import json
 import time
 import urllib.request
 
+from inference.candidate_error_prompts import SPAN_JSON_SCHEMA
+from inference.inst_mt_prompts import JSON_PROMPT_THINKING
 from utils.candidate_error_protocol import VERSION, digest, identity, validate
 from utils.difficulty_response import parse_prediction_response
-from utils.hard_protocol import normalize_bool
 from utils.helpers import split_thinking, validate_think_tag
 
 
 def online_one(prompt, validator, *, base_url, model_path, backend, sampling_kwargs=None,
                retry=2, reasoning_effort='medium',
-               format_feedback=False, response_format='json', enable_thinking=False,
+               format_feedback=False, response_format='json', prompt_variant=None,
                think_tag='think'):
     validate_think_tag(think_tag)
-    enable_thinking = normalize_bool(enable_thinking)
     if retry < 0:
         raise ValueError('retry must be nonnegative')
     sampling = dict(temperature=0.6, top_p=1.0, max_tokens=4096)
@@ -31,7 +31,11 @@ def online_one(prompt, validator, *, base_url, model_path, backend, sampling_kwa
         body = dict(sampling, model=model_path, messages=[{'role': 'user', 'content': prompt}],
                     temperature=min(1., sampling['temperature'] + .1 * attempt))
         if attempt and format_feedback:
-            if response_format == 'candidate_relaxed':
+            if prompt_variant in JSON_PROMPT_THINKING:
+                body['messages'][0]['content'] += (
+                    '\nThe previous output could not be parsed or grounded. Return only one JSON object. '
+                    'Copy source quotes exactly and include more context if a quote repeats.\n')
+            elif response_format == 'candidate_relaxed':
                 body['messages'][0]['content'] += (
                     '\nThe previous output could not be parsed or grounded. Follow the requested schema. '
                     'Finish with valid JSON in a json code block. Copy source_span from the source; '
@@ -46,7 +50,12 @@ def online_one(prompt, validator, *, base_url, model_path, backend, sampling_kwa
         if backend == 'oss':
             body['reasoning_effort'] = reasoning_effort
         else:
-            body['chat_template_kwargs'] = {'enable_thinking': enable_thinking}
+            body['chat_template_kwargs'] = {'enable_thinking': JSON_PROMPT_THINKING.get(prompt_variant, False)}
+            if prompt_variant == 'guided_json_no_thinking':
+                body['response_format'] = {
+                    'type': 'json_schema',
+                    'json_schema': {'name': 'candidate_error_spans', 'schema': SPAN_JSON_SCHEMA, 'strict': True},
+                }
         started = time.monotonic()
         record = dict(request=body, valid=False)
         parsed = None
@@ -85,16 +94,18 @@ def run_requests(items, prompts, *, model_path, backend='inst',
                  base_url=None, workers=8, validator_factory=None, model=None,
                  sampling_kwargs=None,
                  retry=2, reasoning_effort='medium', vllm_kwargs=None,
-                 format_feedback=False, response_format='json', enable_thinking=False,
+                 format_feedback=False, response_format='json', prompt_variant=None,
                  think_tag='think'):
     """Generate all requests in memory; each offline attempt submits every pending request."""
     check_items(items)
     validate_think_tag(think_tag)
-    enable_thinking = normalize_bool(enable_thinking)
     if not isinstance(prompts, list) or len(items) != len(prompts):
         raise ValueError('Request lengths differ or prompts is not a list')
     if backend not in ('inst', 'oss'):
         raise ValueError('Unknown backend')
+    if prompt_variant in JSON_PROMPT_THINKING and backend != 'inst':
+        raise ValueError(f'{prompt_variant} requires the inst backend')
+    enable_thinking = JSON_PROMPT_THINKING.get(prompt_variant, False)
     if retry < 0:
         raise ValueError('retry must be nonnegative')
     if reasoning_effort not in ('low', 'medium', 'high'):
@@ -106,6 +117,8 @@ def run_requests(items, prompts, *, model_path, backend='inst',
                    vllm_kwargs=vllm_kwargs or {}, format_feedback=format_feedback,
                    response_format=response_format, enable_thinking=enable_thinking,
                    think_tag=think_tag)
+    if prompt_variant in JSON_PROMPT_THINKING:
+        options['prompt_variant'] = prompt_variant
     config = dict(version=VERSION, model_path=model_path, backend=backend,
                   base_url=base_url, options=options)
     if not items:
@@ -127,11 +140,14 @@ def run_requests(items, prompts, *, model_path, backend='inst',
                 online_one, prompt, validator(i), base_url=endpoints[i % len(endpoints)],
                 model_path=model_path, backend=backend, sampling_kwargs=sampling, retry=retry,
                 reasoning_effort=reasoning_effort, format_feedback=format_feedback,
-                response_format=response_format, enable_thinking=enable_thinking,
+                response_format=response_format, prompt_variant=prompt_variant,
                 think_tag=think_tag) for i, prompt in enumerate(prompts)]
             generations = [future.result() for future in futures]
     else:
         from inference.hard_generation import generate
+        if prompt_variant == 'guided_json_no_thinking':
+            from vllm.sampling_params import StructuredOutputsParams
+            sampling['structured_outputs'] = StructuredOutputsParams(json=SPAN_JSON_SCHEMA)
         generations = generate(
             prompts, [validator(i) for i in range(len(items))], backend=backend,
             model_path=model_path, model=model, sampling_kwargs=sampling,

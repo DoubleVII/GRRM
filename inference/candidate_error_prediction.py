@@ -11,8 +11,7 @@ from utils.candidate_error_response import validate_compact
 def predict_candidates(items, model_path, *, backend, prompt_variant,
                        sampling_kwargs=None, retry=2,
                        reasoning_effort='medium', think_tag='think',
-                       model=None, vllm_kwargs=None, base_url=None, workers=8,
-                       format_feedback=False):
+                       model=None, vllm_kwargs=None, base_url=None, workers=8):
     sampling = {'max_tokens': 8192}
     if sampling_kwargs is not None:
         sampling |= sampling_kwargs
@@ -38,6 +37,6 @@ def predict_candidates(items, model_path, *, backend, prompt_variant,
         reasoning_effort=reasoning_effort, think_tag=think_tag,
         prompt_variant=prompt_variant if json_prompt else None,
         model=model, vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
-        format_feedback=format_feedback, response_format='candidate_relaxed', validator_factory=validator)
+        response_format='candidate_relaxed', validator_factory=validator)
     by_id = {row['id']: row for row in result + missing}
     return [by_id[identity(item)] for item in items]

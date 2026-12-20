@@ -6,13 +6,11 @@ from utils.candidate_error_protocol import digest, identity
 
 def annotate(items, model_path, *, prompt_variant='legacy', model=None,
              sampling_kwargs=None, retry=2,
-             reasoning_effort='medium', vllm_kwargs=None, base_url=None, workers=8,
-             format_feedback=False):
+             reasoning_effort='medium', vllm_kwargs=None, base_url=None, workers=8):
     check_items(items)
     sampling = {} if sampling_kwargs is None else {} | sampling_kwargs
     options = dict(sampling_kwargs=sampling, retry=retry, reasoning_effort=reasoning_effort,
-                   vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
-                   format_feedback=format_feedback)
+                   vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers)
     if retry < 0:
         raise ValueError('retry must be nonnegative')
     if reasoning_effort not in ('low', 'medium', 'high'):

@@ -13,7 +13,7 @@ from utils.helpers import split_thinking, validate_think_tag
 
 def online_one(prompt, validator, *, base_url, model_path, backend, sampling_kwargs=None,
                retry=2, reasoning_effort='medium',
-               format_feedback=False, response_format='json', prompt_variant=None,
+               response_format='json', prompt_variant=None,
                think_tag='think'):
     validate_think_tag(think_tag)
     if retry < 0:
@@ -30,23 +30,6 @@ def online_one(prompt, validator, *, base_url, model_path, backend, sampling_kwa
     for attempt in range(retry + 1):
         body = dict(sampling, model=model_path, messages=[{'role': 'user', 'content': prompt}],
                     temperature=min(1., sampling['temperature'] + .1 * attempt))
-        if attempt and format_feedback:
-            if prompt_variant in JSON_PROMPT_THINKING:
-                body['messages'][0]['content'] += (
-                    '\nThe previous output could not be parsed or grounded. Return only one JSON object. '
-                    'Copy source quotes exactly and include more context if a quote repeats.\n')
-            elif response_format == 'candidate_relaxed':
-                body['messages'][0]['content'] += (
-                    '\nThe previous output could not be parsed or grounded. Follow the requested schema. '
-                    'Finish with valid JSON in a json code block. Copy source_span from the source; '
-                    'include more context if the quote repeats. Use the requested score range.\n')
-            else:
-                body['messages'][0]['content'] += ('\nThe previous attempt failed strict validation. '+
-                    ('Preserve # Step-by-step Analysis followed by # Final JSON and a single final json code fence; use valid JSON inside it. '
-                     if response_format=='analysis_codeblock' else 'Return valid JSON; ')+
-                    'apostrophes need no JSON escaping. Copy source quotes exactly. source_occurrence is ZERO based: '
-                    'a quote appearing once always has source_occurrence:0. Do not invent, normalize or conjugate source text. '
-                    '\n')
         if backend == 'oss':
             body['reasoning_effort'] = reasoning_effort
         else:
@@ -94,7 +77,7 @@ def run_requests(items, prompts, *, model_path, backend='inst',
                  base_url=None, workers=8, validator_factory=None, model=None,
                  sampling_kwargs=None,
                  retry=2, reasoning_effort='medium', vllm_kwargs=None,
-                 format_feedback=False, response_format='json', prompt_variant=None,
+                 response_format='json', prompt_variant=None,
                  think_tag='think'):
     """Generate all requests in memory; each offline attempt submits every pending request."""
     check_items(items)
@@ -114,7 +97,7 @@ def run_requests(items, prompts, *, model_path, backend='inst',
     if sampling_kwargs is not None:
         sampling |= sampling_kwargs
     options = dict(sampling, retry=retry, reasoning_effort=reasoning_effort,
-                   vllm_kwargs=vllm_kwargs or {}, format_feedback=format_feedback,
+                   vllm_kwargs=vllm_kwargs or {},
                    response_format=response_format, enable_thinking=enable_thinking,
                    think_tag=think_tag)
     if prompt_variant in JSON_PROMPT_THINKING:
@@ -139,7 +122,7 @@ def run_requests(items, prompts, *, model_path, backend='inst',
             futures = [pool.submit(
                 online_one, prompt, validator(i), base_url=endpoints[i % len(endpoints)],
                 model_path=model_path, backend=backend, sampling_kwargs=sampling, retry=retry,
-                reasoning_effort=reasoning_effort, format_feedback=format_feedback,
+                reasoning_effort=reasoning_effort,
                 response_format=response_format, prompt_variant=prompt_variant,
                 think_tag=think_tag) for i, prompt in enumerate(prompts)]
             generations = [future.result() for future in futures]

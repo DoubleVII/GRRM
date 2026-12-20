@@ -7,8 +7,7 @@ def predict(items: list[dict], model_path: str, *,
             sampling_kwargs: dict | None = None,
             retry: int = 2, reasoning_effort: str = 'medium',
             model=None, vllm_kwargs: dict | None = None,
-            base_url: str | list[str] | None = None, workers: int = 8,
-            format_feedback: bool = False) -> list[dict]:
+            base_url: str | list[str] | None = None, workers: int = 8) -> list[dict]:
     """Predict with the OSS backend, returning one record per input in order.
 
     Args:
@@ -26,7 +25,6 @@ def predict(items: list[dict], model_path: str, *,
             unused when model supplies the instance.
         base_url: OpenAI-compatible online endpoint or endpoints; None selects local vLLM.
         workers: Concurrent online requests; local inference submits all requests together.
-        format_feedback: Add format guidance on online retries; unused for local generation.
 
     Parsing and validation are selected internally for the 0–10 output format.
     """
@@ -34,5 +32,4 @@ def predict(items: list[dict], model_path: str, *,
         items, model_path, backend='oss', prompt_variant=prompt_variant,
         sampling_kwargs=sampling_kwargs, retry=retry,
         reasoning_effort=reasoning_effort, model=model,
-        vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
-        format_feedback=format_feedback)
+        vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers)

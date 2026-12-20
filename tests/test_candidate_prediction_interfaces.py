@@ -16,9 +16,10 @@ class PredictionInterfaceTests(unittest.TestCase):
             signature = inspect.signature(entry)
             self.assertFalse(any(p.kind == p.VAR_KEYWORD for p in signature.parameters.values()))
             for name in ('sampling_kwargs', 'retry', 'model',
-                         'vllm_kwargs', 'base_url', 'workers', 'format_feedback'):
+                         'vllm_kwargs', 'base_url', 'workers'):
                 self.assertIn(name, signature.parameters)
-            for name in ('temperature', 'top_p', 'max_tokens', 'enable_thinking', 'json_schema'):
+            for name in ('temperature', 'top_p', 'max_tokens', 'enable_thinking', 'json_schema',
+                         'format_feedback', 'response_format'):
                 self.assertNotIn(name, signature.parameters)
         for entry in (sft, inst):
             with self.assertRaises(TypeError):

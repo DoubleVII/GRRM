@@ -40,17 +40,19 @@ def row(p=None,g=None,edges=None):
 
 
 class CandidateErrorTests(unittest.TestCase):
-    def test_online_analysis_codeblock_parsing_and_retry_envelope(self):
+    def test_online_analysis_codeblock_retries_with_same_prompt(self):
         answer='# Step-by-step Analysis\nA concrete analysis.\n# Final JSON\n```json\n{"spans": []}\n```'
         responses=[io.BytesIO(json.dumps({'choices':[{'message':{'content':'bad envelope'}}]}).encode()),
                    io.BytesIO(json.dumps({'choices':[{'message':{'content':answer}}]}).encode())]
         with patch('inference.candidate_error_generation.urllib.request.urlopen',side_effect=responses) as request:
             result=online_one('prompt',lambda v:v,base_url='http://test/v1',model_path='test',backend='inst',
-                              response_format='analysis_codeblock',format_feedback=True,retry=1)
+                              response_format='analysis_codeblock',retry=1)
             self.assertEqual(result['parsed'],{'spans':[]})
-            body=json.loads(request.call_args_list[1].args[0].data)
-            self.assertNotIn('response_format',body)
-            self.assertIn('# Final JSON',body['messages'][0]['content'])
+            first, second = [json.loads(call.args[0].data) for call in request.call_args_list]
+            self.assertEqual(first['messages'], [{'role': 'user', 'content': 'prompt'}])
+            self.assertEqual(first['messages'], second['messages'])
+            self.assertAlmostEqual(second['temperature'] - first['temperature'], 0.1)
+            self.assertNotIn('response_format', second)
 
     def test_unicode_exact_offsets(self):
         x=locate({'source_span':'𠮷'},'source','词𠮷词')

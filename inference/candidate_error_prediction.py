@@ -31,13 +31,35 @@ def _scorable_result(value, item):
     return dict(spans=spans, quote_normalizations=normalizations)
 
 
+def _escape_trace_surrogates(value):
+    """Preserve invalid code points as visible escapes in generation diagnostics."""
+    if isinstance(value, str):
+        try:
+            value.encode('utf-8')
+        except UnicodeEncodeError:
+            return value.encode('utf-8', errors='backslashreplace').decode('utf-8')
+    elif isinstance(value, dict):
+        escaped = {_escape_trace_surrogates(key): _escape_trace_surrogates(entry)
+                   for key, entry in value.items()}
+        if escaped != value:
+            return escaped
+    elif isinstance(value, list):
+        escaped = [_escape_trace_surrogates(entry) for entry in value]
+        if escaped != value:
+            return escaped
+    return value
+
+
 def _resolve_prediction(row, failure_mode, think_tag):
+    generation = row['generation']
+    trace = _escape_trace_surrogates(generation)
+    if trace is not generation:
+        row = dict(row, generation=trace)
     if row['status'] == 'ok':
         return dict(row, acceptance='strict', strict_valid=True)
     if failure_mode == 'strict':
         return dict(row, acceptance='failed', strict_valid=False)
 
-    generation = row['generation']
     attempts = list(enumerate(generation.get('attempts', []))) or [(None, generation)]
     for index, attempt in reversed(attempts):
         response = attempt.get('response')

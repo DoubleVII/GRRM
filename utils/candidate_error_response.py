@@ -9,6 +9,10 @@ from utils.candidate_error_protocol import locate
 def _response_candidates(text):
     if not isinstance(text, str):
         return
+    try:
+        text.encode('utf-8')
+    except UnicodeEncodeError:
+        return
     fences = list(re.finditer(r'```[ \t]*(?:json)?[ \t]*\r?\n(.*?)```', text, re.I | re.S))
     if fences:
         if '```' not in text[fences[-1].end():]:
@@ -28,6 +32,7 @@ def parse_response(text):
     for candidate in _response_candidates(text):
         try:
             value = json.loads(candidate)
+            json.dumps(value, ensure_ascii=False).encode('utf-8')
         except (ValueError, TypeError):
             continue
         if isinstance(value, dict) and any(key(k) == 'spans' for k in value):
@@ -40,8 +45,7 @@ def parse_fallback_response(text):
     for candidate in _response_candidates(text):
         try:
             value = json.loads(candidate)
-            # Keep fallback records serializable as standard JSON.
-            json.dumps(value, allow_nan=False)
+            json.dumps(value, ensure_ascii=False, allow_nan=False).encode('utf-8')
         except ValueError:
             continue
         return True, value

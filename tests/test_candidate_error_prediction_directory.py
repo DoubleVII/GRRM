@@ -1,4 +1,5 @@
 """INST and SFT directory prediction preserves identities and backend options."""
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
@@ -26,7 +27,7 @@ class PredictionDirectoryTests(unittest.TestCase):
                 def infer(items, model_path, **options):
                     self.assertEqual(model_path, 'test-model')
                     self.assertNotIn('backend', options)
-                    self.assertEqual(options['max_tokens'], 8192)
+                    self.assertEqual(options['sampling_kwargs']['max_tokens'], 8192)
                     if backend == 'oss':
                         self.assertEqual(options['reasoning_effort'], 'high')
                     else:
@@ -82,14 +83,14 @@ class PredictionDirectoryTests(unittest.TestCase):
                     module.main(root / 'input', root / 'out', 'test-model')
                 call.assert_called_once()
                 options = call.call_args.kwargs
-                self.assertEqual(options['max_tokens'], 8192)
+                self.assertEqual(options['sampling_kwargs']['max_tokens'], 8192)
                 self.assertEqual(options['prompt_variant'], 'critical_micro' if module is inst else 'critical_micro_fit')
                 self.assertIs(options['enable_thinking'], False)
                 if module is sft:
                     self.assertEqual(options['think_tag'], 'think')
                 else:
                     self.assertNotIn('think_tag', options)
-                self.assertEqual(options['top_p'], 1.0)
+                self.assertEqual(options['sampling_kwargs']['top_p'], 1.0)
                 self.assertNotIn('reasoning_effort', options)
                 rows = read_jsonl(root / 'out/a/predictions.jsonl')
                 self.assertEqual([row['id'] for row in rows], ['a:0:inst:0', 'a:0:inst:1'])
@@ -114,7 +115,9 @@ class PredictionDirectoryTests(unittest.TestCase):
                       base_url='http://localhost:8000/v1', workers=3, temperature=0.7,
                       max_tokens=1234, retry=4, vllm_kwargs={'tensor_parallel_size': 2})
         for module in (inst, sft):
-            extra = dict(top_p=0.8, enable_thinking='True')
+            sampling = dict(temperature=0.4, top_k=20, min_p=0.0,
+                            presence_penalty=0.0, repetition_penalty=1.1)
+            extra = dict(top_p=0.8, enable_thinking='True', sampling_kwargs=sampling)
             if module is sft:
                 extra['think_tag'] = 'thinking'
             with self.subTest(module=module.__name__), tempfile.TemporaryDirectory() as directory:
@@ -124,7 +127,32 @@ class PredictionDirectoryTests(unittest.TestCase):
                     module.main(root / 'input', root / 'out', 'test-model', **common, **extra)
                 expected = dict(common, **extra)
                 expected['enable_thinking'] = True
+                legacy = {key: expected.pop(key) for key in ('temperature', 'top_p', 'max_tokens')}
+                expected['sampling_kwargs'] = legacy | sampling
                 self.assertEqual(call.call_args.kwargs, expected)
+                self.assertEqual(sampling, dict(temperature=0.4, top_k=20, min_p=0.0,
+                                                presence_penalty=0.0, repetition_penalty=1.1))
+
+    def test_online_generation_receives_merged_sampling_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.inputs(root / 'input')
+            raw = json.dumps({'choices': [{'message': {'content': '{"spans":[]}'}}]}).encode()
+            sampling = dict(temperature=0.7, max_tokens=123, top_k=20, min_p=0.0,
+                            presence_penalty=0.0, repetition_penalty=1.1)
+            with patch('inference.candidate_error_generation.urllib.request.urlopen',
+                       side_effect=lambda *_args, **_kwargs: BytesIO(raw)) as send:
+                inst.main(root / 'input', root / 'out', 'test-model', base_url='http://test/v1',
+                          temperature=0.6, max_tokens=4096, top_p=0.8, sampling_kwargs=sampling)
+            self.assertEqual(send.call_count, 2)
+            expected = dict(sampling, top_p=0.8)
+            for call in send.call_args_list:
+                body = json.loads(call.args[0].data)
+                self.assertEqual({key: body[key] for key in expected}, expected)
+            rows = read_jsonl(root / 'out/a/predictions.jsonl')
+            self.assertEqual([row['status'] for row in rows], ['ok', 'ok'])
+            self.assertEqual({key: rows[0]['config']['options'][key] for key in expected},
+                             expected)
 
     def test_invalid_inputs_fail_before_inference(self):
         for module in (inst, sft):

@@ -6,10 +6,13 @@ from utils.candidate_error_response import validate_compact
 
 
 def predict_candidates(items, model_path, *, backend, prompt_variant,
-                       temperature=0.6, top_p=1.0, max_tokens=8192, retry=2,
+                       sampling_kwargs=None, retry=2,
                        reasoning_effort='medium', enable_thinking=False, think_tag='think',
                        model=None, vllm_kwargs=None, base_url=None, workers=8,
                        format_feedback=False):
+    sampling = {'max_tokens': 8192}
+    if sampling_kwargs is not None:
+        sampling |= sampling_kwargs
     check_items(items)
     check_prompt_variant(prompt_variant)
     missing = [dict(id=identity(item), item=item, status='failed', result=None,
@@ -23,7 +26,7 @@ def predict_candidates(items, model_path, *, backend, prompt_variant,
 
     result = run_requests(
         valid_items, prompts, model_path=model_path, backend=backend,
-        temperature=temperature, top_p=top_p, max_tokens=max_tokens, retry=retry,
+        sampling_kwargs=sampling, retry=retry,
         reasoning_effort=reasoning_effort, enable_thinking=enable_thinking, think_tag=think_tag,
         model=model, vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
         format_feedback=format_feedback, response_format='candidate_relaxed', validator_factory=validator)

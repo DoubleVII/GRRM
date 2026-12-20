@@ -66,6 +66,17 @@ class AnnotationTests(unittest.TestCase):
             self.assertEqual(online.call_count, 3)
             initialize.assert_not_called()
 
+    def test_annotation_stages_preserve_sampling_except_independent_temperature(self):
+        sampling = dict(temperature=0.2, top_k=20, presence_penalty=0.0, repetition_penalty=1.1)
+        with patch('inference.candidate_error_generation.online_one',
+                   return_value=dict(parsed={'spans': []}, attempts=[])) as online:
+            rows = annotate([item()], 'unused', base_url='http://test/v1', sampling_kwargs=sampling)
+        self.assertEqual(rows[0]['status'], 'ok')
+        for call, temperature in zip(online.call_args_list, [0.2, 0.3, 0.2], strict=True):
+            self.assertEqual(call.kwargs['sampling_kwargs'],
+                             dict(sampling, temperature=temperature, top_p=1.0, max_tokens=4096))
+        self.assertEqual(sampling['temperature'], 0.2)
+
     def test_bad_metadata_fails_before_loading_annotation_model(self):
         import numpy as np
         with patch('inference.run_oss_SQM.init_oss_model') as initialize:
@@ -91,7 +102,7 @@ class AnnotationTests(unittest.TestCase):
         self.assertIsNone(options['base_url'])
         self.assertEqual(options['prompt_variant'], 'legacy')
         self.assertNotIn('workflow', options)
-        self.assertEqual(options['max_tokens'], 8192)
+        self.assertEqual(options['sampling_kwargs']['max_tokens'], 8192)
 
 
 if __name__ == '__main__':

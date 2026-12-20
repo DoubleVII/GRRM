@@ -65,7 +65,7 @@ class OSSTransferTests(unittest.TestCase):
             predict([item()], 'oss-model', prompt_variant='critical_micro')
         self.assertEqual(call.call_args.args, ([item()], 'oss-model'))
         self.assertEqual(call.call_args.kwargs['backend'], 'oss')
-        self.assertEqual(call.call_args.kwargs['max_tokens'], 8192)
+        self.assertIsNone(call.call_args.kwargs['sampling_kwargs'])
 
 
 if __name__ == '__main__':

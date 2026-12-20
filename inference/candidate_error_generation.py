@@ -10,19 +10,26 @@ from utils.hard_protocol import normalize_bool
 from utils.helpers import split_thinking, validate_think_tag
 
 
-def online_one(prompt, validator, *, base_url, model_path, backend, temperature=0.6,
-               top_p=1.0, max_tokens=4096, retry=2, reasoning_effort='medium',
+def online_one(prompt, validator, *, base_url, model_path, backend, sampling_kwargs=None,
+               retry=2, reasoning_effort='medium',
                format_feedback=False, response_format='json', enable_thinking=False,
                think_tag='think'):
     validate_think_tag(think_tag)
     enable_thinking = normalize_bool(enable_thinking)
     if retry < 0:
         raise ValueError('retry must be nonnegative')
+    sampling = dict(temperature=0.6, top_p=1.0, max_tokens=4096)
+    if sampling_kwargs is not None:
+        sampling |= sampling_kwargs
+    overrides = sampling.keys() & {'model', 'messages', 'stream', 'chat_template_kwargs',
+                                   'reasoning_effort', 'response_format', 'structured_outputs'}
+    if overrides:
+        raise ValueError(f'Not sampling parameters: {", ".join(sorted(overrides))}')
     attempts = []
     thinking = answer = raw_output = None
     for attempt in range(retry + 1):
-        body = dict(model=model_path, messages=[{'role': 'user', 'content': prompt}],
-                    temperature=min(1., temperature + .1 * attempt), top_p=top_p, max_tokens=max_tokens)
+        body = dict(sampling, model=model_path, messages=[{'role': 'user', 'content': prompt}],
+                    temperature=min(1., sampling['temperature'] + .1 * attempt))
         if attempt and format_feedback:
             if response_format == 'candidate_relaxed':
                 body['messages'][0]['content'] += (
@@ -76,7 +83,7 @@ def check_items(items):
 
 def run_requests(items, prompts, *, model_path, backend='inst',
                  base_url=None, workers=8, validator_factory=None, model=None,
-                 temperature=0.6, top_p=1.0, max_tokens=4096,
+                 sampling_kwargs=None,
                  retry=2, reasoning_effort='medium', vllm_kwargs=None,
                  format_feedback=False, response_format='json', enable_thinking=False,
                  think_tag='think'):
@@ -92,8 +99,10 @@ def run_requests(items, prompts, *, model_path, backend='inst',
         raise ValueError('retry must be nonnegative')
     if reasoning_effort not in ('low', 'medium', 'high'):
         raise ValueError('reasoning_effort must be low, medium, or high')
-    options = dict(temperature=temperature, top_p=top_p, max_tokens=max_tokens,
-                   retry=retry, reasoning_effort=reasoning_effort,
+    sampling = dict(temperature=0.6, top_p=1.0, max_tokens=4096)
+    if sampling_kwargs is not None:
+        sampling |= sampling_kwargs
+    options = dict(sampling, retry=retry, reasoning_effort=reasoning_effort,
                    vllm_kwargs=vllm_kwargs or {}, format_feedback=format_feedback,
                    response_format=response_format, enable_thinking=enable_thinking,
                    think_tag=think_tag)
@@ -116,8 +125,7 @@ def run_requests(items, prompts, *, model_path, backend='inst',
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = [pool.submit(
                 online_one, prompt, validator(i), base_url=endpoints[i % len(endpoints)],
-                model_path=model_path, backend=backend, temperature=temperature,
-                top_p=top_p, max_tokens=max_tokens, retry=retry,
+                model_path=model_path, backend=backend, sampling_kwargs=sampling, retry=retry,
                 reasoning_effort=reasoning_effort, format_feedback=format_feedback,
                 response_format=response_format, enable_thinking=enable_thinking,
                 think_tag=think_tag) for i, prompt in enumerate(prompts)]
@@ -126,8 +134,8 @@ def run_requests(items, prompts, *, model_path, backend='inst',
         from inference.hard_generation import generate
         generations = generate(
             prompts, [validator(i) for i in range(len(items))], backend=backend,
-            model_path=model_path, model=model, temperature=temperature, top_p=top_p,
-            max_tokens=max_tokens, retry=retry, reasoning_effort=reasoning_effort,
+            model_path=model_path, model=model, sampling_kwargs=sampling,
+            retry=retry, reasoning_effort=reasoning_effort,
             vllm_kwargs=vllm_kwargs or {}, response_format=response_format,
             enable_thinking=enable_thinking, think_tag=think_tag)
     if len(generations) != len(items):

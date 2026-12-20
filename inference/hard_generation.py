@@ -5,7 +5,7 @@ from utils.difficulty_response import parse_prediction_response
 def generate(prompts, validators, *, backend, model_path, model=None,
              temperature=0.9, top_p=1.0, max_tokens=8192, retry=3,
              enable_thinking=False, reasoning_effort="medium", vllm_kwargs=None,
-             response_format="json", think_tag="think"):
+             response_format="json", think_tag="think", sampling_kwargs=None):
     from utils.helpers import validate_think_tag
     validate_think_tag(think_tag)
     if retry < 0:
@@ -14,6 +14,9 @@ def generate(prompts, validators, *, backend, model_path, model=None,
         return []
     if model is None and (not isinstance(model_path, str) or not model_path.strip()):
         raise ValueError('model_path must be explicitly provided when no model instance is supplied')
+    sampling = dict(temperature=temperature, top_p=top_p, max_tokens=max_tokens)
+    if sampling_kwargs is not None:
+        sampling |= sampling_kwargs
     def parser(text, index):
         return validators[index](parse_prediction_response(text, response_format))
 
@@ -49,7 +52,7 @@ def generate(prompts, validators, *, backend, model_path, model=None,
         results = _generate_with_retries(
             RecordingModel(), _prepare_inputs(prompts, encoding, reasoning_effort), recording_parser, encoding,
             temperature=temperature, top_p=top_p, max_tokens=max_tokens,
-            retry=retry, parser_with_index=True)
+            retry=retry, parser_with_index=True, sampling_kwargs=sampling_kwargs)
         for result, attempts in zip(results, histories):
             result["attempts"] = attempts
             result["response_format"] = response_format
@@ -69,8 +72,9 @@ def generate(prompts, validators, *, backend, model_path, model=None,
             break
         print(f"Generation (inst): attempt={attempt + 1}/{retry + 1}; "
               f"pending={len(pending)}/{len(prompts)}", flush=True)
+        attempt_temperature = min(1.0, sampling['temperature'] + 0.1 * attempt)
         outputs = engine.model.generate([rendered[i] for i in pending], SamplingParams(
-            temperature=min(1.0, temperature + 0.1 * attempt), top_p=top_p, max_tokens=max_tokens))
+            **dict(sampling, temperature=attempt_temperature)))
         if len(outputs) != len(pending):
             raise ValueError('Generation count mismatch')
         for i, output in zip(pending, outputs):
@@ -79,7 +83,7 @@ def generate(prompts, validators, *, backend, model_path, model=None,
             parsed = parser(answer, i)
             generated = output.outputs[0]
             histories[i].append(dict(response=answer, thinking=thinking, raw_output=raw,
-                valid=parsed is not None, temperature=min(1.0, temperature + 0.1 * attempt),
+                valid=parsed is not None, temperature=attempt_temperature,
                 output_tokens=len(generated.token_ids)
                     if getattr(generated, "token_ids", None) is not None else None,
                 finish_reason=getattr(generated, "finish_reason", None)))

@@ -6,7 +6,7 @@ from utils.helpers import validate_think_tag
 
 def predict(items: list[dict], model_path: str, *,
             prompt_variant: str = 'critical_micro_fit',
-            temperature: float = 0.6, top_p: float = 1.0, max_tokens: int = 8192,
+            sampling_kwargs: dict | None = None,
             retry: int = 2, enable_thinking: bool | str = False, think_tag: str = 'think',
             model=None, vllm_kwargs: dict | None = None,
             base_url: str | list[str] | None = None, workers: int = 8,
@@ -17,9 +17,10 @@ def predict(items: list[dict], model_path: str, *,
         items: Candidate dictionaries containing identity, source, translation and languages.
         model_path: Local weights path, or served model name when base_url is supplied.
         prompt_variant: Default: critical_micro_fit.
-        temperature: First-attempt temperature; retries increase it by 0.1, capped at 1.
-        top_p: Nucleus sampling probability.
-        max_tokens: Maximum generated tokens per request.
+        sampling_kwargs: Generation options such as temperature, top_p, top_k, min_p,
+            max_tokens, presence_penalty, and repetition_penalty. Temperature increases
+            by 0.1 on validation retries, capped at 1. Defaults are 0.6 for temperature,
+            1.0 for top_p, and 8192 for max_tokens.
         retry: Additional attempts for invalid responses.
         enable_thinking: Enable thinking in the Instruct chat template.
         think_tag: Bare tag name used to extract thinking from generated text.
@@ -36,7 +37,7 @@ def predict(items: list[dict], model_path: str, *,
     enable_thinking = normalize_bool(enable_thinking)
     return predict_candidates(
         items, model_path, backend='inst', prompt_variant=prompt_variant,
-        temperature=temperature, top_p=top_p, max_tokens=max_tokens, retry=retry,
+        sampling_kwargs=sampling_kwargs, retry=retry,
         enable_thinking=enable_thinking, think_tag=think_tag, model=model,
         vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
         format_feedback=format_feedback)

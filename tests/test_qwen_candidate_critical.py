@@ -22,7 +22,7 @@ class CriticalPromptTests(unittest.TestCase):
         failure = dict(status='failed', result=None)
         calls = []
         def requests(items, prompts, **kwargs):
-            calls.append(kwargs['max_tokens'])
+            calls.append(kwargs['sampling_kwargs']['max_tokens'])
             if len(calls) == 1:
                 return [failure]
             value = kwargs['validator_factory'](0)({'analysis': 'same source location', 'pairs': [[0, 0]]})

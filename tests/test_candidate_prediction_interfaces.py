@@ -15,9 +15,11 @@ class PredictionInterfaceTests(unittest.TestCase):
         for entry in (sft, inst, oss, predict_candidates):
             signature = inspect.signature(entry)
             self.assertFalse(any(p.kind == p.VAR_KEYWORD for p in signature.parameters.values()))
-            for name in ('temperature', 'top_p', 'max_tokens', 'retry', 'model',
+            for name in ('sampling_kwargs', 'retry', 'model',
                          'vllm_kwargs', 'base_url', 'workers', 'format_feedback'):
                 self.assertIn(name, signature.parameters)
+            for name in ('temperature', 'top_p', 'max_tokens'):
+                self.assertNotIn(name, signature.parameters)
         for entry in (sft, inst):
             self.assertIn('enable_thinking', inspect.signature(entry).parameters)
             with self.assertRaises(TypeError):
@@ -38,11 +40,13 @@ class PredictionInterfaceTests(unittest.TestCase):
                 specific['think_tag'] = 'thinking'
             model = object()
             with patch('inference.hard_generation.generate', return_value=[dict(parsed={'spans': []})]) as call:
-                rows = entry([item()], 'test', temperature=.3, top_p=.8, max_tokens=123,
+                sampling = dict(temperature=.3, top_p=.8, max_tokens=123, top_k=20,
+                                min_p=0.0, presence_penalty=0.0, repetition_penalty=1.1)
+                rows = entry([item()], 'test', sampling_kwargs=sampling,
                              retry=4, model=model, **specific)
             options = call.call_args.kwargs
-            self.assertEqual((options['temperature'], options['top_p'], options['max_tokens'], options['retry']),
-                             (.3, .8, 123, 4))
+            self.assertEqual(options['sampling_kwargs'], sampling)
+            self.assertEqual(options['retry'], 4)
             self.assertIs(options['model'], model)
             self.assertEqual(options['response_format'], 'candidate_relaxed')
             self.assertEqual(options['backend'], 'oss' if entry is oss else 'inst')

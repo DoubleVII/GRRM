@@ -90,8 +90,8 @@ def match(predictions, silver, model_path=None, *, match_mode='semantic', model=
             return lambda value: validate_pairs(value, len(pi), len(gi))
         matches = run_requests(requests, prompts, model_path=model_path, model=model,
                                backend='oss', base_url=base_url, workers=workers,
-                               validator_factory=factory, temperature=temperature, top_p=top_p,
-                               max_tokens=max_tokens, retry=retry, reasoning_effort=reasoning_effort,
+                               validator_factory=factory, retry=retry, reasoning_effort=reasoning_effort,
+                               sampling_kwargs=dict(temperature=temperature, top_p=top_p, max_tokens=max_tokens),
                                vllm_kwargs=vllm_kwargs)
         for (row, pi, gi), result in zip(pending, matches):
             row['matching'] = result

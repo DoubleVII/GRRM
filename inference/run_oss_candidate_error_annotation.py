@@ -5,17 +5,14 @@ from utils.candidate_error_protocol import digest, identity
 
 
 def annotate(items, model_path, *, prompt_variant='legacy', model=None,
-             temperature=None, top_p=1.0, max_tokens=4096, retry=2,
+             sampling_kwargs=None, retry=2,
              reasoning_effort='medium', vllm_kwargs=None, base_url=None, workers=8,
              format_feedback=False):
     check_items(items)
-    options = dict(top_p=top_p, max_tokens=max_tokens,
-                   retry=retry, reasoning_effort=reasoning_effort, vllm_kwargs=vllm_kwargs,
-                   base_url=base_url, workers=workers, format_feedback=format_feedback)
-    # Preserve the generator's default temperature and independent-stage override
-    # when the caller does not explicitly choose a temperature.
-    if temperature is not None:
-        options['temperature'] = temperature
+    sampling = {} if sampling_kwargs is None else {} | sampling_kwargs
+    options = dict(sampling_kwargs=sampling, retry=retry, reasoning_effort=reasoning_effort,
+                   vllm_kwargs=vllm_kwargs, base_url=base_url, workers=workers,
+                   format_feedback=format_feedback)
     if retry < 0:
         raise ValueError('retry must be nonnegative')
     if reasoning_effort not in ('low', 'medium', 'high'):
@@ -45,7 +42,7 @@ def annotate(items, model_path, *, prompt_variant='legacy', model=None,
     prompts = [build_annotation_prompt(item) for item in items]
     initial = stage('initial', items, prompts)
     independent = stage('independent', items, prompts,
-                        temperature=max(0.3, options.get('temperature', 0.1)))
+                        sampling_kwargs=dict(sampling, temperature=max(0.3, sampling.get('temperature', 0.1))))
 
     def review_prompt(i, previous_review=None):
         return build_annotation_prompt(items[i], initial=initial[i]['result'],

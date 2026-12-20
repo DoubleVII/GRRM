@@ -255,15 +255,16 @@ def _generate_with_retries(
     max_tokens: int,
     retry: int,
     parser_with_index: bool = False,
+    sampling_kwargs: dict | None = None,
 ) -> list[dict]:
     from vllm import SamplingParams
 
-    params = SamplingParams(
-        max_tokens=max_tokens,
-        temperature=temperature,
-        top_p=top_p,
-        stop_token_ids=encoding.stop_tokens_for_assistant_actions(),
-    )
+    sampling = dict(max_tokens=max_tokens, temperature=temperature, top_p=top_p)
+    if sampling_kwargs is not None:
+        sampling |= sampling_kwargs
+    stop_tokens = list(encoding.stop_tokens_for_assistant_actions())
+    stop_tokens.extend(sampling.pop('stop_token_ids', None) or [])
+    params = SamplingParams(stop_token_ids=list(dict.fromkeys(stop_tokens)), **sampling)
     results: list[Optional[dict]] = [None] * len(inputs)
     last_attempts = [
         {"parsed": None, "response": None, "thinking": None}

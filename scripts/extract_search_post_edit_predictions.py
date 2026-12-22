@@ -36,6 +36,11 @@ def main(candidate_data_path: str, prediction_path: str, output_path: str,
                     raise ValueError(f'Annotation identity mismatch: {key}')
                 if row.get('status') not in ('ok', 'failed'):
                     raise ValueError(f'Invalid annotation status: {key}')
+                if row.get('status') == 'ok' and 'result' not in row:
+                    spans = row.get('independent_annotation', {}).get('spans')
+                    if not isinstance(spans, list):
+                        raise ValueError(f'Missing annotation spans: {key}')
+                    row = dict(row, result=dict(spans=spans))
                 row = dict(row, item=item)
             if key in candidates:
                 predictions[key] = row

@@ -92,6 +92,27 @@ def test_failed_postedit_never_loads_model(tmp_path, monkeypatch):
     assert read_jsonl(output)[0]['status'] == 'upstream_failed'
 
 
+def test_extract_annotation_format(tmp_path):
+    from scripts.extract_search_post_edit_predictions import main as extract
+
+    item = candidate(data_id='tiny')
+    selected = tmp_path / 'selected.parquet'
+    pd.DataFrame([item]).to_parquet(selected)
+    annotations = tmp_path / 'annotations' / 'tiny' / 'final.jsonl'
+    spans = [dict(source_span='alpha', source_start=0, source_end=5, severity='major',
+                  error_type='meaning', external_info_need='unlikely', explanation='error')]
+    annotation = dict(id=identity(item), item=item, status='ok',
+                      independent_annotation={'spans': spans})
+    write_jsonl(annotations, [annotation])
+    output = tmp_path / 'extracted'
+
+    extract(str(selected), str(annotations.parents[1]), str(output), input_format='annotation')
+
+    extracted = read_jsonl(output / 'tiny' / 'predictions.jsonl')[0]
+    assert extracted['result'] == {'spans': spans}
+    assert extracted['item'] == item
+
+
 def score_row(i, value):
     item = candidate(i)
     item.update(ref_text='reference')

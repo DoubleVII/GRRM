@@ -1,0 +1,54 @@
+"""Join frozen candidates to any independently produced span predictions."""
+import sys
+from pathlib import Path
+
+if __package__ in (None, ''):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from utils.candidate_error_protocol import SOURCE_KEYS, identity, read_predictions, write_json, digest
+from utils.jsonl import write_jsonl
+from utils.search_post_edit_eval_io import candidate_rows, input_files
+
+
+def main(candidate_data_path: str, prediction_path: str, output_path: str):
+    candidates = candidate_rows(candidate_data_path)
+    source, target = Path(prediction_path), Path(output_path)
+    if source.resolve() == target.resolve() or (source.is_dir() and source.resolve() in target.resolve().parents):
+        raise ValueError('output_path must be outside prediction input')
+    if source.is_dir() and target.suffix == '.jsonl':
+        raise ValueError('Directory input requires directory output')
+    predictions, seen = {}, set()
+    for file in input_files(source, '*/predictions.jsonl'):
+        for row in read_predictions(file):
+            key = row.get('id')
+            if not isinstance(key, str) or not key or key in seen:
+                raise ValueError(f'Missing or duplicate prediction identity: {key}')
+            seen.add(key)
+            if key in candidates:
+                predictions[key] = row
+    missing = set(candidates) - predictions.keys()
+    if missing:
+        raise ValueError(f'Missing predictions for {len(missing)} frozen candidates: {sorted(missing)[:10]}')
+    groups = {}
+    for key, original in candidates.items():
+        row = predictions[key]
+        if identity(row['item']) != key or any(row['item'].get(k) != original.get(k) for k in SOURCE_KEYS):
+            raise ValueError(f'Original/prediction mismatch: {key}')
+        if row.get('status') not in ('ok', 'failed'):
+            raise ValueError(f'Invalid prediction status: {key}')
+        groups.setdefault(original['data_id'], []).append(row)
+    for name, rows in sorted(groups.items()):
+        output = target if target.suffix == '.jsonl' else target / name / 'predictions.jsonl'
+        if target.suffix == '.jsonl' and len(groups) != 1:
+            raise ValueError('Multiple datasets require directory output')
+        write_jsonl(output, rows)
+    audit = dict(candidate_data_path=candidate_data_path, prediction_path=prediction_path,
+                 selected_count=len(candidates), selection_digest=digest(sorted(candidates)),
+                 by_data_id={k: len(v) for k, v in groups.items()})
+    write_json(str(target) + '.manifest.json' if target.suffix == '.jsonl' else target / 'manifest.json', audit)
+    return audit
+
+
+if __name__ == '__main__':
+    import fire
+    fire.Fire(main, serialize=lambda result: None)

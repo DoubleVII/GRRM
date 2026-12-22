@@ -5,16 +5,16 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from inference.candidate_error_prompts import SHORT_VARIANTS as VARIANTS, build_short_prompt
+from inference.candidate_error_prompts import build_prediction_prompt
 from inference.run_inst_candidate_error_prediction import predict
 from tests.test_qwen_candidate_error import item, output
 
 
 class ShortPredictionTests(unittest.TestCase):
     def test_offline_variants_preserve_minor_scores_and_exclude_privileged_data(self):
-        for variant in VARIANTS:
+        for variant in ('critical_micro', 'critical_micro_fit'):
             def generate(prompts, validators, **kwargs):
-                self.assertEqual(prompts, [build_short_prompt(item(), variant)])
+                self.assertEqual(prompts, [build_prediction_prompt(item(), variant)])
                 context = json.loads(prompts[0].rsplit('\nNow check this translation:\n', 1)[1])
                 self.assertEqual(set(context), {'src_text','candidate','src_lang','trg_lang'})
                 self.assertNotIn('SECRET_REF',prompts[0])

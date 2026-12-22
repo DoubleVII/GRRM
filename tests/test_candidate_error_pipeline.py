@@ -1,12 +1,14 @@
 """Regression tests for exact locations, leakage, matching, and threshold semantics."""
 import json
 import io
+from importlib.util import find_spec
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from inference.candidate_error_prompts import build_prompt
+from inference.candidate_error_prompts import build_prediction_prompt
+from inference.oss_candidate_error_prompts import build_annotation_prompt
 from inference.candidate_error_generation import run_requests,online_one
 from utils.candidate_error_protocol import validate, locate
 from eval.candidate_error_core import (aggregate, average_precision, best_threshold,
@@ -17,10 +19,8 @@ from eval.run_candidate_error_eval import evaluate
 from data.candidate_error_input import load_items
 from utils.candidate_error_protocol import read_predictions, identity, write_jsonl
 from eval.candidate_error_contrast import evaluate_contrast
-from scripts.complete_candidate_error_pilot import shared_graphs
 from inference.run_inst_candidate_error_prediction import predict as predict_errors
 from inference.run_oss_candidate_error_annotation import annotate as annotate_errors
-from scripts.report_candidate_error_pilot import major_gate
 
 
 def span(quote='词', start=0, severity='major', confidence=.8):
@@ -40,17 +40,19 @@ def row(p=None,g=None,edges=None):
 
 
 class CandidateErrorTests(unittest.TestCase):
-    def test_online_analysis_codeblock_parsing_and_retry_envelope(self):
+    def test_online_analysis_codeblock_retries_with_same_prompt(self):
         answer='# Step-by-step Analysis\nA concrete analysis.\n# Final JSON\n```json\n{"spans": []}\n```'
         responses=[io.BytesIO(json.dumps({'choices':[{'message':{'content':'bad envelope'}}]}).encode()),
                    io.BytesIO(json.dumps({'choices':[{'message':{'content':answer}}]}).encode())]
         with patch('inference.candidate_error_generation.urllib.request.urlopen',side_effect=responses) as request:
             result=online_one('prompt',lambda v:v,base_url='http://test/v1',model_path='test',backend='inst',
-                              response_format='analysis_codeblock',format_feedback=True,retry=1)
+                              response_format='analysis_codeblock',retry=1)
             self.assertEqual(result['parsed'],{'spans':[]})
-            body=json.loads(request.call_args_list[1].args[0].data)
-            self.assertNotIn('response_format',body)
-            self.assertIn('# Final JSON',body['messages'][0]['content'])
+            first, second = [json.loads(call.args[0].data) for call in request.call_args_list]
+            self.assertEqual(first['messages'], [{'role': 'user', 'content': 'prompt'}])
+            self.assertEqual(first['messages'], second['messages'])
+            self.assertAlmostEqual(second['temperature'] - first['temperature'], 0.1)
+            self.assertNotIn('response_format', second)
 
     def test_unicode_exact_offsets(self):
         x=locate({'source_span':'𠮷'},'source','词𠮷词')
@@ -82,10 +84,10 @@ class CandidateErrorTests(unittest.TestCase):
         self.assertIsNone(validate(None,item()))
 
     def test_prediction_allowlist(self):
-        prompt=build_prompt(item())
+        prompt=build_prediction_prompt(item(), 'critical_micro')
         for forbidden in ('SECRET_REFERENCE','SECRET_COMMENT','SECRET_ANNOTATION'):
             self.assertNotIn(forbidden,prompt)
-        self.assertIn('SECRET_REFERENCE',build_prompt(item(),annotation=True))
+        self.assertIn('SECRET_REFERENCE',build_annotation_prompt(item()))
 
     def test_matching_hides_confidence_severity_repair(self):
         prompt=matching_prompt(item(),[dict(span(),explanation='SECRET_REPAIR')],[span()])
@@ -114,7 +116,10 @@ class CandidateErrorTests(unittest.TestCase):
         self.assertEqual(aggregate([r],.5,'probability')['tp'],1)
         self.assertEqual(aggregate([r],.5,'severity')['fn'],1)
 
+    @unittest.skipUnless(find_spec('scripts.report_candidate_error_pilot'), 'Historical experiment script unavailable')
     def test_secondary_major_gate_remaps_edges_and_preserves_misses(self):
+        from scripts.report_candidate_error_pilot import major_gate
+
         r=row([span(severity='minor'),span('𠮷',1)],[span(),span('𠮷',1)],[[0,0],[1,1]])
         result=aggregate(major_gate([r]),.5,'probability')
         self.assertEqual((result['tp'],result['fp'],result['fn']),(1,0,1))
@@ -237,7 +242,15 @@ class CandidateErrorTests(unittest.TestCase):
             self.assertEqual(first['threshold'],second['threshold'])
             self.assertEqual(first['threshold'],.7)
 
+    @unittest.skipUnless(
+        all(find_spec(module) for module in ('scripts.run_candidate_error_pilot',
+                                            'scripts.run_candidate_error_baseline',
+                                            'scripts.audit_candidate_error_pilot')),
+        'Historical pilot scripts unavailable',
+    )
     def test_shared_graph_preserves_duplicate_penalty(self):
+        from scripts.complete_candidate_error_pilot import shared_graphs
+
         it=item()
         a=dict(id='a',item=it,status='ok',result={'spans':[span(),span()]})
         b=dict(id='a',item=it,status='ok',result={'spans':[span()]})

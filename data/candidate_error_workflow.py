@@ -7,9 +7,9 @@ from utils.candidate_error_protocol import digest, identity, write_json
 from utils.jsonl import write_jsonl
 
 
-def predict_directory(input_dir, output_dir, model_path, *, predictor,
-                      candidate_model='provided', prompt_variant, scoring, **options):
-    """Predict all recursive Parquet inputs once, then restore file ownership.
+def run_directory(input_dir, output_dir, model_path, *, runner, prompt_variant,
+                  candidate_model='provided', annotation=False, **options):
+    """Run all recursive Parquet inputs once, then restore file ownership.
 
     Every input is processed on each run. Validate global identities and metadata
     before inference, and validate result coverage before writing any artifacts.
@@ -25,7 +25,7 @@ def predict_directory(input_dir, output_dir, model_path, *, predictor,
     items, groups, owners = [], [], {}
     for path in paths:
         relative = path.relative_to(source)
-        values = load_items(path, candidate_model=candidate_model, require_reference=False)
+        values = load_items(path, candidate_model=candidate_model, require_reference=annotation)
         ids = [identity(item) for item in values]
         for key in ids:
             if key in owners:
@@ -36,9 +36,11 @@ def predict_directory(input_dir, output_dir, model_path, *, predictor,
         items.extend(values)
         print(f'Loaded {relative}: {len(values)} candidates', flush=True)
     input_digest = digest(items)
-    digest(dict(prompt_variant=prompt_variant, scoring=scoring, **options))
-    print(f'Running prediction: {len(paths)} files, {len(items)} candidates in one workflow', flush=True)
-    rows = predictor(items, model_path, prompt_variant=prompt_variant, scoring=scoring, **options)
+    digest(dict(prompt_variant=prompt_variant, **options))
+    task = 'annotation' if annotation else 'prediction'
+    filename = 'final.jsonl' if annotation else 'predictions.jsonl'
+    print(f'Running {task}: {len(paths)} files, {len(items)} candidates in one workflow', flush=True)
+    rows = runner(items, model_path, prompt_variant=prompt_variant, **options)
     by_id = {row['id']: row for row in rows}
     if len(rows) != len(by_id) or set(by_id) != set(owners):
         raise ValueError('Result identities do not exactly cover input candidates; no split outputs written')
@@ -46,16 +48,18 @@ def predict_directory(input_dir, output_dir, model_path, *, predictor,
     for relative, ids in groups:
         selected = [by_id[key] for key in ids]
         directory = target / relative.with_suffix('')
-        artifact = directory / 'predictions.jsonl'
+        artifact = directory / filename
         write_jsonl(artifact, selected)
         summary = dict(total=len(selected), failed=sum(r['status'] != 'ok' for r in selected),
                        prompt_variant=prompt_variant)
+        if annotation:
+            summary.update(silver=True, disputed=sum(row.get('disputed', False) for row in selected))
         write_json(directory / 'summary.json', summary)
         files.append(dict(input_file=str(relative), output_file=str(artifact), **summary))
         print(f'Saved {artifact}: {summary["total"]} candidates, {summary["failed"]} failed', flush=True)
     write_json(target / 'merged_summary.json', dict(
-        task='prediction', input_dir=str(source), model_path=model_path,
-        candidate_model=candidate_model, prompt_variant=prompt_variant, scoring=scoring,
+        task=task, input_dir=str(source), model_path=model_path,
+        candidate_model=candidate_model, prompt_variant=prompt_variant,
         options=options, input_digest=input_digest, total=len(items),
         failed=sum(r['status'] != 'ok' for r in rows), files=files))
 
@@ -67,6 +71,5 @@ def annotate(items, output_dir, model_path, **options):
     write_json(root / 'summary.json', dict(
         total=len(rows), failed=sum(row['status'] != 'ok' for row in rows), silver=True,
         prompt_variant=options.get('prompt_variant', 'legacy'),
-        workflow=options.get('workflow', 'review'),
         disputed=sum(row.get('disputed', False) for row in rows)))
     return rows

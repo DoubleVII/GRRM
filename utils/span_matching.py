@@ -1,5 +1,11 @@
 """Deterministic semantic-edge validation, maximum matching and span metrics."""
 
+
+def has_source_anchor(span):
+    """A source quote can be judged semantically even without character offsets."""
+    quote = span.get('source_span')
+    return span.get('source_start') is not None or (isinstance(quote, str) and bool(quote.strip()))
+
 def validate_pairs(value, predicted_count, golden_count):
     if not isinstance(value, dict) or not isinstance(value.get("analysis"), str):
         return None

@@ -1,4 +1,4 @@
-"""Search post-edit v2 wire protocol. Mirrored in GRRM utils and verl.tools.
+"""Search post-edit v3 wire protocol. Mirrored in GRRM utils and verl.tools.
 
 Keep these two dependency-free copies identical; parity is covered by tests.
 """
@@ -9,7 +9,7 @@ import math
 import re
 from urllib.parse import urlsplit
 
-VERSION = "search-post-edit-v2"
+VERSION = "search-post-edit-v3"
 TOOL_NAME = "translation_search_batch"
 TOOL_SCHEMA = {
     "type": "function",

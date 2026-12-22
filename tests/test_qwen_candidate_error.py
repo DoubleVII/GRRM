@@ -7,9 +7,10 @@ import unittest
 from unittest.mock import patch
 
 from inference.candidate_error_generation import online_one
-from inference.candidate_error_prompts import build_shared_prompt, BASE_VARIANTS as VARIANTS
+from inference.candidate_error_prompts import build_prediction_prompt, PROMPT_VARIANTS
 from inference.run_inst_candidate_error_prediction import predict
 from utils.candidate_error_response import parse_response, validate_compact
+from utils.jsonl import read_jsonl, write_jsonl
 
 
 def item():
@@ -60,16 +61,16 @@ class QwenCandidateErrorTests(unittest.TestCase):
             self.assertIsNone(validate_compact(output(score=score), item()))
         self.assertIsNone(validate_compact({'spans': [output()['spans'][0], {}]}, item()))
         self.assertIsNone(validate_compact({'spans': [{'source_span': '５ dollars', 'score': 9}]}, item()))
-        self.assertEqual(validate_compact(output(score=.75), item(), scale=1)['spans'][0]['confidence'], .75)
+        self.assertIsNone(validate_compact(output(score=.75), item()))
         self.assertIsNone(validate_compact({'spans': [], 'SPANS': []}, item()))
 
     def test_no_privileged_input_in_any_prompt(self):
-        for variant in VARIANTS:
-            prompt = build_shared_prompt(item(), variant)
+        for variant in PROMPT_VARIANTS:
+            prompt = build_prediction_prompt(item(), variant)
             self.assertNotIn('SECRET_REF', prompt)
             self.assertNotIn('SECRET_COMMENT', prompt)
             self.assertIn(item()['candidate'], prompt)
-        compact = build_shared_prompt(item())
+        compact = build_prediction_prompt(item(), 'critical_micro')
         for field in ('occurrence', 'external_info_need', 'error_type'):
             self.assertNotIn(field, compact)
 
@@ -86,13 +87,47 @@ class QwenCandidateErrorTests(unittest.TestCase):
             self.assertNotIn('response_format', body)
             self.assertNotIn('guided_json', body)
 
+    def test_surrogate_in_answer_uses_failure_mode_and_writes_jsonl(self):
+        spans = [dict(output()['spans'][0], severity='major', reason='bad \ud80d')]
+        escaped = json.dumps(dict(spans=spans))
+        literal = json.dumps(dict(spans=spans), ensure_ascii=False)
+        valid = json.dumps(dict(spans=[dict(spans[0], reason='数量错误𠮷')]))
+
+        def serve(answers):
+            responses = [io.BytesIO(json.dumps({'choices': [{'message': {'content': answer}}]}).encode())
+                         for answer in answers]
+            return patch('inference.candidate_error_generation.urllib.request.urlopen', side_effect=responses)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'predictions.jsonl'
+            for mode in ('strict', 'fallback'):
+                with self.subTest(mode=mode), serve([escaped, literal]) as call:
+                    row, = predict([item()], 'test', base_url='http://test/v1', retry=1, failure_mode=mode)
+                    self.assertEqual(call.call_count, 2)
+                    self.assertFalse(row['strict_valid'])
+                    if mode == 'strict':
+                        self.assertEqual((row['status'], row['acceptance'], row['result']), ('failed', 'failed', None))
+                    else:
+                        self.assertEqual((row['status'], row['acceptance']), ('ok', 'empty'))
+                        self.assertEqual(row['result']['spans'], [])
+                        self.assertEqual(row['fallback']['reason'], 'no_parseable_json')
+                    write_jsonl(path, [row])
+                    self.assertEqual(read_jsonl(path), [row])
+                    self.assertIn(r'\ud80d', row['generation']['raw_output'])
+
+        with serve([escaped, valid]) as call:
+            row, = predict([item()], 'test', base_url='http://test/v1', retry=1)
+        self.assertEqual(call.call_count, 2)
+        self.assertTrue(row['strict_valid'])
+        self.assertEqual(row['result']['spans'][0]['explanation'], '数量错误𠮷')
+
     def test_offline_uses_same_prompt_parser_and_normalizer(self):
         from utils.difficulty_response import parse_prediction_response
         def fake_generate(prompts, validators, **kwargs):
             self.assertEqual(kwargs['response_format'], 'candidate_relaxed')
             self.assertFalse(kwargs.get('json_mode', False))
             self.assertIn('# Analysis', prompts[0])
-            value = parse_prediction_response('Analysis\n```JSON\n'+json.dumps(output())+'\n```', kwargs['response_format'])
+            value = parse_prediction_response('Analysis\n```JSON\n'+json.dumps({'spans': [dict(output()['spans'][0], severity='major')]})+'\n```', kwargs['response_format'])
             return [{'parsed': validators[0](value)}]
         with tempfile.TemporaryDirectory() as tmp:
             with patch('inference.hard_generation.generate', side_effect=fake_generate):

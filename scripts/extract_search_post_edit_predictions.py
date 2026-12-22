@@ -6,11 +6,15 @@ if __package__ in (None, ''):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from utils.candidate_error_protocol import SOURCE_KEYS, identity, read_predictions, write_json, digest
+from utils.jsonl import read_jsonl
 from utils.jsonl import write_jsonl
 from utils.search_post_edit_eval_io import candidate_rows, input_files
 
 
-def main(candidate_data_path: str, prediction_path: str, output_path: str):
+def main(candidate_data_path: str, prediction_path: str, output_path: str,
+         input_format: str = 'prediction'):
+    if input_format not in ('prediction', 'annotation'):
+        raise ValueError("input_format must be 'prediction' or 'annotation'")
     candidates = candidate_rows(candidate_data_path)
     source, target = Path(prediction_path), Path(output_path)
     if source.resolve() == target.resolve() or (source.is_dir() and source.resolve() in target.resolve().parents):
@@ -18,12 +22,21 @@ def main(candidate_data_path: str, prediction_path: str, output_path: str):
     if source.is_dir() and target.suffix == '.jsonl':
         raise ValueError('Directory input requires directory output')
     predictions, seen = {}, set()
-    for file in input_files(source, '*/predictions.jsonl'):
-        for row in read_predictions(file):
+    pattern = '*/predictions.jsonl' if input_format == 'prediction' else '*/final.jsonl'
+    for file in input_files(source, pattern):
+        rows = read_predictions(file) if input_format == 'prediction' else read_jsonl(file)
+        for row in rows:
             key = row.get('id')
             if not isinstance(key, str) or not key or key in seen:
                 raise ValueError(f'Missing or duplicate prediction identity: {key}')
             seen.add(key)
+            if input_format == 'annotation':
+                item = row.get('item')
+                if not isinstance(item, dict) or identity(item) != key:
+                    raise ValueError(f'Annotation identity mismatch: {key}')
+                if row.get('status') not in ('ok', 'failed'):
+                    raise ValueError(f'Invalid annotation status: {key}')
+                row = dict(row, item=item)
             if key in candidates:
                 predictions[key] = row
     missing = set(candidates) - predictions.keys()
@@ -43,6 +56,7 @@ def main(candidate_data_path: str, prediction_path: str, output_path: str):
             raise ValueError('Multiple datasets require directory output')
         write_jsonl(output, rows)
     audit = dict(candidate_data_path=candidate_data_path, prediction_path=prediction_path,
+                 input_format=input_format,
                  selected_count=len(candidates), selection_digest=digest(sorted(candidates)),
                  by_data_id={k: len(v) for k, v in groups.items()})
     write_json(str(target) + '.manifest.json' if target.suffix == '.jsonl' else target / 'manifest.json', audit)

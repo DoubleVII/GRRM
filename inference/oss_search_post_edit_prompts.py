@@ -10,13 +10,13 @@ PROMPT_VERSION = VERSION + "-oss-native"
 
 def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True, include_confidence=False):
     validate_budget(max_search_rounds)
-    system = TASK_INSTRUCTIONS + """
-Use your native reasoning to assess uncertain meanings, evidence relevance, and the remaining
-search budget. Before searching, decide what evidence is needed. Call the actual native tool
-and wait for its response. When finished, return only a JSON object:
-{"translation":"complete final translation"}
-The translation field contains the entire target-language translation, with no commentary.
-"""
+    system = TASK_INSTRUCTIONS + (
+        "Use your native reasoning to assess uncertain meanings, evidence relevance, and the remaining "
+        "search budget. Before searching, decide what evidence is needed. Call the actual native tool "
+        "and wait for its response. When finished, return only a JSON object:\n"
+        "{\"translation\":\"complete final translation\"}\n"
+        "The translation field contains the entire target-language translation, with no commentary.\n"
+    )
     if include_explanation:
         system += ("Any span explanation is an unreliable hypothesis: verify it against the source "
                    "and search evidence, and prefer reliable search evidence over its claims.\n")

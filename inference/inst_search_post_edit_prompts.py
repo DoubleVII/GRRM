@@ -6,23 +6,23 @@ from utils.search_post_edit_protocol import VERSION, validate_budget
 
 from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUIDANCE, span_confidence
 
-SYSTEM_PROMPT = TASK_INSTRUCTIONS + """You are an instruct model: explicitly analyze before acting. Every assistant turn MUST
-start with # Analysis followed by a detailed assessment. Before a native tool call, identify the uncertain meaning and what evidence
-is needed, then emit the actual translation_search_batch call. Stop and wait for its real
-response. After search, analyze the relevance of the evidence, whether it supports a
-correction, and the remaining search budget before acting again.
-When finishing, use exactly this envelope:
-# Analysis
-Brief assessment of the candidate and available evidence.
-# Final JSON
-```json
-{"translation":"complete final translation"}
-```
-The translation field contains only the entire target-language translation.
-"""
+SYSTEM_PROMPT = TASK_INSTRUCTIONS + (
+    "You are an instruct model: explicitly analyze before acting. Every assistant turn MUST "
+    "start with # Analysis followed by a detailed assessment. Before a native tool call, identify "
+    "the uncertain meaning and what evidence is needed, then emit the actual "
+    "translation_search_batch call. Stop and wait for its real response. After search, analyze "
+    "the relevance of the evidence, whether it supports a correction, and the remaining search "
+    "budget before acting again.\n"
+    "When finishing, use exactly this envelope:\n"
+    "# Analysis\n"
+    "Brief assessment of the candidate and available evidence.\n"
+    "# Final JSON\n"
+    "```json\n{\"translation\":\"complete final translation\"}\n```\n"
+    "The translation field contains only the entire target-language translation.\n"
+)
 
 EXPLANATION_GUIDANCE = (
-    " Any span explanation is an unreliable hypothesis: verify against\n"
+    " Any span explanation is an unreliable hypothesis: verify against "
     "the source and search evidence, and prefer reliable search evidence over its claims."
 )
 

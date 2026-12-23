@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 VERSION = "search-post-edit-v3"
 TOOL_NAME = "translation_search_batch"
+DEFAULT_MAX_QUERY_CHARS = 200
 TOOL_SCHEMA = {
     "type": "function",
     "function": {
@@ -26,7 +27,7 @@ TOOL_SCHEMA = {
                         "type": "object",
                         "properties": {
                             "span_id": {"type": "integer", "minimum": 0},
-                            "query": {"type": "string", "minLength": 1, "maxLength": 128},
+                            "query": {"type": "string", "minLength": 1, "maxLength": DEFAULT_MAX_QUERY_CHARS},
                         },
                         "required": ["span_id", "query"],
                         "additionalProperties": False,
@@ -42,6 +43,28 @@ TOOL_SCHEMA = {
 
 class ProtocolError(ValueError):
     pass
+
+
+class QueryTooLong(ProtocolError):
+    def __init__(self, violations, max_query_chars):
+        super().__init__("invalid_query_length")
+        self.violations = violations
+        self.max_query_chars = max_query_chars
+
+
+def validate_max_query_chars(value):
+    if type(value) is not int or value < 1:
+        raise ValueError("max_query_chars must be a positive integer")
+    return value
+
+
+def query_tool_schema(span_count, max_query_chars=DEFAULT_MAX_QUERY_CHARS):
+    validate_max_query_chars(max_query_chars)
+    schema = copy.deepcopy(TOOL_SCHEMA)
+    queries = schema["function"]["parameters"]["properties"]["queries"]
+    queries["maxItems"] = max(1, span_count)
+    queries["items"]["properties"]["query"]["maxLength"] = max_query_chars
+    return schema
 
 
 def loads(text):
@@ -68,14 +91,16 @@ def validate_budget(max_rounds):
         raise ProtocolError("max_search_rounds_must_be_nonnegative_integer")
 
 
-def validate_queries(arguments, span_count):
+def validate_queries(arguments, span_count, *, max_query_chars=DEFAULT_MAX_QUERY_CHARS):
+    validate_max_query_chars(max_query_chars)
     if not isinstance(arguments, dict) or set(arguments) != {"queries"}:
         raise ProtocolError("invalid_batch_parameters")
     queries = arguments["queries"]
     if not isinstance(queries, list) or not 1 <= len(queries) <= span_count:
         raise ProtocolError("query_count_exceeds_spans_or_empty")
     normalized, seen = [], set()
-    for query in queries:
+    violations = []
+    for index, query in enumerate(queries):
         if (
             not isinstance(query, dict)
             or set(query) - {"span_id", "query", "need_content"}
@@ -85,14 +110,18 @@ def validate_queries(arguments, span_count):
         sid, text, content = query["span_id"], query["query"], query.get("need_content", False)
         if type(sid) is not int or not 0 <= sid < span_count or sid in seen:
             raise ProtocolError("invalid_or_duplicate_span_id")
-        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 128:
+        if not isinstance(text, str) or not (text := text.strip()):
             raise ProtocolError("invalid_query_length")
+        if len(text) > max_query_chars:
+            violations.append(dict(query_index=index, span_id=sid, query_chars=len(text)))
         if re.search(r"(?:^|\s)-?(?:site|lang|ori_question|after|before):", text, re.I):
             raise ProtocolError("query_contains_search_operator")
         if type(content) is not bool:
             raise ProtocolError("need_content_must_be_boolean")
         seen.add(sid)
-        normalized.append(dict(span_id=sid, query=text.strip(), need_content=content))
+        normalized.append(dict(span_id=sid, query=text, need_content=content))
+    if violations:
+        raise QueryTooLong(violations, max_query_chars)
     return {"queries": normalized}
 
 

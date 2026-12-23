@@ -7,18 +7,19 @@ import re
 from utils.helpers import validate_think_tag
 from utils.oss_search_post_edit_protocol import parse_turn as parse_native_turn
 from utils.search_post_edit_protocol import (
-    ProtocolError, TOOL_NAME, TOOL_SCHEMA, loads, validate_budget,
+    DEFAULT_MAX_QUERY_CHARS, ProtocolError, TOOL_NAME, loads, query_tool_schema,
+    validate_budget, validate_max_query_chars,
 )
 
 
-def build_tools(span_count, max_search_rounds):
+def build_tools(span_count, max_search_rounds, *, max_query_chars=DEFAULT_MAX_QUERY_CHARS):
     validate_budget(max_search_rounds)
+    validate_max_query_chars(max_query_chars)
     if type(span_count) is not int or span_count < 0:
         raise ValueError('span_count must be a nonnegative integer')
     if not span_count or not max_search_rounds:
         return []
-    schema = copy.deepcopy(TOOL_SCHEMA)
-    schema['function']['parameters']['properties']['queries']['maxItems'] = span_count
+    schema = query_tool_schema(span_count, max_query_chars)
     # Arrow sorts struct field names on write. Use that ordering before length
     # estimation and HTTP serving too, so rendered tool prompts stay identical.
     return [json.loads(json.dumps(schema, sort_keys=True))]

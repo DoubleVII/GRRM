@@ -100,7 +100,8 @@ def post_edit_task(record, config, namespace='default'):
     prepared = prepare_records([record], think_tag=config['think_tag'])[0]
     extra = prepared['extra_info']
     task = dict(schema='post-edit-cache-v1', namespace=namespace, config=config,
-        prompt=prepared['prompt'], tools=build_tools(extra['span_count'], extra['max_search_rounds']),
+        prompt=prepared['prompt'], tools=build_tools(extra['span_count'], extra['max_search_rounds'],
+                                                    max_query_chars=extra['max_query_chars']),
         prompt_version=PROMPT_VERSION)
     return digest(task), task
 

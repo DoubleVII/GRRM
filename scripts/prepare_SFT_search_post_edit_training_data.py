@@ -114,7 +114,8 @@ def convert_trace(row, *, think_tag):
             else:
                 if rounds >= extra['max_search_rounds']:
                     raise ProtocolError('search_round_budget_exhausted')
-                queries = validate_queries(value, extra['span_count'])
+                queries = validate_queries(value, extra['span_count'],
+                                           max_query_chars=prepared['extra_info']['max_query_chars'])
                 rounds += 1
                 calls += len(queries['queries'])
                 pending = (assistant['tool_calls'][0]['id'], queries)
@@ -135,7 +136,8 @@ def convert_trace(row, *, think_tag):
             if actual != expected:
                 raise ProtocolError('inconsistent_tool_response')
             if 'queries' in turn and validate_queries(
-                    {'queries': turn['queries']}, extra['span_count']) != pending[1]:
+                    {'queries': turn['queries']}, extra['span_count'],
+                    max_query_chars=prepared['extra_info']['max_query_chars']) != pending[1]:
                 raise ProtocolError('inconsistent_tool_queries')
             messages.append(dict(role='tool', tool_call_id=pending[0], content=content))
             pending = None
@@ -180,7 +182,7 @@ def build_records(rows, tokenizer, *, max_length=32768, think_tag='think',
                 truncated = True
                 counts['truncated'] += 1
         extra = prepared['extra_info']
-        tools = build_tools(extra['span_count'], extra['max_search_rounds'])
+        tools = build_tools(extra['span_count'], extra['max_search_rounds'], max_query_chars=extra['max_query_chars'])
         length = len(tokenizer.apply_chat_template(
             messages, tools=tools or None, tokenize=True, add_generation_prompt=False,
             enable_thinking=True))

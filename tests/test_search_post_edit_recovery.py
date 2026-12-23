@@ -52,6 +52,74 @@ def test_error_observation_can_finish_without_retry(monkeypatch, backend, failur
         assert requests[-1]['tool_choice'] == 'none'
 
 
+@pytest.mark.parametrize('backend', ['inst', 'oss', 'fit'])
+@pytest.mark.parametrize('repair_succeeds', [True, False])
+@pytest.mark.parametrize('service_limit', [None, 128])
+def test_query_length_repair_does_not_spend_search_round(monkeypatch, backend, repair_succeeds, service_limit):
+    module = importlib.import_module('inference.run_search_post_edit' if backend == 'fit'
+                                     else f'inference.run_{backend}_search_post_edit')
+    final = '{"translation":"done"}'
+    analysis = None
+    if backend == 'inst':
+        analysis = '# Analysis\nCheck.'
+        final = '# Analysis\nSupported.\n# Final JSON\n```json\n' + final + '\n```'
+    elif backend == 'fit':
+        analysis = '<think>Check.</think>'
+        final = '<think>Supported.</think>' + final
+    requests, searches = [], []
+    client_class = httpx.AsyncClient
+    limit = 200 if service_limit else 12
+    effective_limit = service_limit or limit
+    valid_query = '字' * effective_limit
+
+    def reply(request):
+        body = json.loads(request.content)
+        if request.url.host == 'search':
+            searches.append(body)
+            if service_limit and len(body['queries'][0]['query']) > service_limit:
+                return httpx.Response(422, json={'detail': [
+                    {'type': 'string_too_long', 'loc': ['body', 'queries', 0, 'query']},
+                ]})
+            return httpx.Response(200, json={'results_by_span': [{'span_id': 0, 'results': []}]})
+        requests.append(body)
+        if len(requests) <= 2:
+            query = valid_query if len(requests) == 2 and repair_succeeds else valid_query + '词'
+            message = tool_call()
+            call = message['tool_calls'][0]
+            call['id'] = f'call_{len(requests)}'
+            call['function']['arguments'] = json.dumps({'queries': [{'span_id': 0, 'query': f' {query} '}]})
+            message['content'] = analysis
+        else:
+            message = {'role': 'assistant', 'content': final}
+        return httpx.Response(200, json={'choices': [{'message': message, 'finish_reason': 'stop'}]})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client_class(**kw, transport=httpx.MockTransport(reply)))
+    result = module.predict([prepared_record(rounds=1)], 'model', base_url='http://model/v1',
+                            search_service_url='http://search', max_query_chars=limit)[0]
+    assert result['status'] == 'ok' and len(requests) == 3
+    assert result['extra_info']['max_query_chars'] == limit
+    assert result['search_rounds'] == result['search_calls'] == int(repair_succeeds)
+    assert len(searches) == (1 if repair_succeeds else 0) + (0 if not service_limit else 2 - int(repair_succeeds))
+    properties = requests[0]['tools'][0]['function']['parameters']['properties']
+    assert properties['queries']['items']['properties']['query']['maxLength'] == limit
+    assert f'1-{limit} Unicode characters' in requests[0]['messages'][0]['content']
+    assert requests[1]['tool_choice'] == 'auto'
+    repair = json.loads(requests[1]['messages'][-1]['content'])
+    assert repair['error'] == 'invalid_query_length'
+    assert repair['max_query_chars'] == effective_limit
+    assert repair['overlong_queries'] == [{'query_index': 0, 'span_id': 0, 'query_chars': effective_limit + 1}]
+    assert repair['search_rounds_remaining'] == 1
+    if repair_succeeds:
+        assert searches[-1]['queries'][0]['query'] == valid_query
+        assert not result['recovery_reason']
+    else:
+        assert requests[2]['tool_choice'] == 'none'
+        fallback = json.loads(requests[2]['messages'][-1]['content'])
+        assert fallback['overlong_queries'] == repair['overlong_queries']
+        assert fallback['search_rounds_remaining'] == 0
+        assert result['recovery_error'] == 'invalid_query_length'
+
+
 def test_tokenizer_loaded_once_for_multiple_records_and_override(monkeypatch):
     from inference import search_post_edit
 

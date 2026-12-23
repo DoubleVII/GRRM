@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 
 import httpx
 from tqdm import tqdm
+from inference.search_post_edit_prompts import with_query_length
 from utils.fit_search_post_edit_protocol import (
     build_tools as build_fit_tools,
 )
@@ -16,14 +17,17 @@ from utils.fit_search_post_edit_protocol import (
 )
 from utils.oss_search_post_edit_protocol import parse_turn as parse_oss_turn
 from utils.search_post_edit_protocol import (
-    TOOL_SCHEMA,
+    DEFAULT_MAX_QUERY_CHARS,
     EvidenceBudgetError,
     ProtocolError,
+    QueryTooLong,
     compact_evidence,
     evidence_config,
     parse_turn,
+    query_tool_schema,
     tool_error,
     validate_budget,
+    validate_max_query_chars,
     validate_queries,
 )
 
@@ -47,6 +51,7 @@ async def post_edit_one(
     backend="inst",
     reasoning_effort="medium",
     think_tag="think",
+    max_query_chars=None,
 ):
     if max_response_chars is not None:
         raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
@@ -54,17 +59,27 @@ async def post_edit_one(
         max_tool_response_tokens=max_tool_response_tokens, compress_url_and_score=compress_url_and_score))
     if tokenizer is None:
         tokenizer = await asyncio.to_thread(load_evidence_tokenizer, tokenizer_path or model_path)
-    extra = record["extra_info"]
+    extra = dict(record["extra_info"])
+    if max_query_chars is None:
+        max_query_chars = extra.get("max_query_chars", DEFAULT_MAX_QUERY_CHARS)
+    extra["max_query_chars"] = validate_max_query_chars(max_query_chars)
     rounds = calls = 0
+    tool_attempts = 0
+    query_repair_used = False
     trace = []
     messages = copy.deepcopy(list(record["prompt"]))
     max_rounds = extra["max_search_rounds"]
     validate_budget(max_rounds)
     span_count = extra["span_count"]
-    schema = copy.deepcopy(TOOL_SCHEMA)
-    schema["function"]["parameters"]["properties"]["queries"]["maxItems"] = max(1, span_count)
+    schema = query_tool_schema(span_count, max_query_chars)
     if backend == "fit" and span_count and max_rounds:
-        schema = build_fit_tools(span_count, max_rounds)[0]
+        schema = build_fit_tools(span_count, max_rounds, max_query_chars=max_query_chars)[0]
+    if backend == "inst":
+        system = next((message for message in messages if message["role"] == "system"), None)
+        if system is not None:
+            system["content"] = with_query_length(system["content"], max_query_chars)
+        elif span_count and max_rounds:
+            messages.insert(0, {"role": "system", "content": with_query_length("", max_query_chars).strip()})
     output = {
         "id": extra["id"],
         "status": "failed",
@@ -118,7 +133,7 @@ async def post_edit_one(
             try:
                 if backend == "fit":
                     action, value, thinking, canonical = normalize_fit_turn(
-                        message, think_tag=think_tag, call_id=f"fit_call_{rounds}")
+                        message, think_tag=think_tag, call_id=f"fit_call_{tool_attempts}")
                     trace[-1]["thinking"] = thinking
                     messages[-1] = canonical
                     message = canonical
@@ -139,22 +154,33 @@ async def post_edit_one(
                 break
             metadata = []
             queries = None
+            tool_attempts += 1
             try:
                 if rounds >= max_rounds:
                     raise ProtocolError("search_round_budget_exhausted")
-                queries = validate_queries(value, span_count)
+                queries = validate_queries(value, span_count, max_query_chars=max_query_chars)
+                payload, search_error = await _search_batch(search_client, queries)
+            except QueryTooLong as exc:
+                queries = None
+                evidence = tool_error(str(exc))
+                evidence.update(max_query_chars=exc.max_query_chars, overlong_queries=exc.violations)
+                if query_repair_used:
+                    output.update(recovery_reason="invalid_output", recovery_error=str(exc))
+                else:
+                    query_repair_used = True
+                    evidence.update(
+                        search_rounds_remaining=max_rounds - rounds,
+                        instruction="The batch was rejected before search. Shorten the listed queries to the limit and "
+                                    "resubmit the batch. This rejection did not use a search round.",
+                    )
             except ProtocolError as exc:
                 output.update(recovery_reason="invalid_output", recovery_error=str(exc))
                 evidence = tool_error(str(exc))
             else:
                 rounds += 1
                 calls += len(queries["queries"])
-                try:
-                    response = await search_client.post("/v1/search/batch", json=queries)
-                    response.raise_for_status()
-                    payload = response.json()
-                except (httpx.HTTPError, ValueError) as exc:
-                    output.update(recovery_reason="search_failed", recovery_error=_request_error(exc))
+                if search_error:
+                    output.update(recovery_reason="search_failed", recovery_error=search_error)
                     evidence = tool_error(output["recovery_error"])
                 else:
                     try:
@@ -213,6 +239,8 @@ async def predict_async(
         raise ValueError("Unknown backend")
     if options.get("reasoning_effort", "medium") not in ("low", "medium", "high"):
         raise ValueError("reasoning_effort must be low, medium, or high")
+    if options.get("max_query_chars") is not None:
+        validate_max_query_chars(options["max_query_chars"])
     if workers < 1 or timeout < 0:
         raise ValueError("workers must be positive and timeout must be nonnegative")
     if len({r["extra_info"]["id"] for r in records}) != len(records):
@@ -306,6 +334,54 @@ async def predict_async(
                 return result
 
         return await asyncio.gather(*(one(i, record) for i, record in enumerate(records)))
+
+
+async def _search_batch(client, queries):
+    try:
+        response = await client.post("/v1/search/batch", json=queries)
+        response.raise_for_status()
+        return response.json(), ""
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 422:
+            length_error = _service_query_length_error(exc.response, queries["queries"])
+            if length_error is not None:
+                raise length_error from exc
+        return None, _request_error(exc)
+    except (httpx.HTTPError, ValueError) as exc:
+        return None, _request_error(exc)
+
+
+def _service_query_length_error(response, queries):
+    """Decode search-service validation errors without relying on the echoed query text."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    details = body.get("detail") if isinstance(body, dict) else None
+    if not isinstance(details, list) or not details:
+        return None
+    violations, limits = [], []
+    for detail in details:
+        if not isinstance(detail, dict) or detail.get("type") != "string_too_long":
+            return None
+        loc = detail.get("loc")
+        if not isinstance(loc, list) or len(loc) != 4 or loc[:2] != ["body", "queries"] or loc[3] != "query":
+            return None
+        index = loc[2]
+        if type(index) is not int or not 0 <= index < len(queries):
+            return None
+        query = queries[index]
+        length = len(query["query"])
+        context = detail.get("ctx")
+        # The legacy service enforces 128 characters but omits ctx.max_length.
+        limit = context.get("max_length") if isinstance(context, dict) else None
+        if type(limit) is not int or not 0 < limit < length:
+            limit = min(128, length - 1)
+        if limit < 1:
+            return None
+        violations.append(dict(query_index=index, span_id=query["span_id"], query_chars=length))
+        limits.append(limit)
+    return QueryTooLong(violations, min(limits))
 
 
 def _request_error(exc):

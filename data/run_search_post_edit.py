@@ -38,9 +38,11 @@ def main(input_file: str | None = None, output_path: str | None = None,
          max_tool_response_tokens: int = 8192, compress_url_and_score: bool = True,
          model_name: str | None = None, cache_dir: str | None = None,
          cache_namespace: str = "default", plan_only: bool = False,
-         include_confidence: bool = False):
-    from utils.search_post_edit_protocol import evidence_config
+         include_confidence: bool = False, max_query_chars: int | None = None):
+    from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, evidence_config, validate_max_query_chars
 
+    if max_query_chars is not None:
+        validate_max_query_chars(max_query_chars)
     if max_response_chars is not None:
         raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
     evidence_config(dict(field_token_limits=field_token_limits,
@@ -105,6 +107,10 @@ def main(input_file: str | None = None, output_path: str | None = None,
             extra['post_edit_model'] = model_path
             extra['post_edit_model_name'] = model_name or model_path
             extra['generation_config'] = config
+            if max_query_chars is not None:
+                extra['max_query_chars'] = max_query_chars
+            else:
+                extra.setdefault('max_query_chars', DEFAULT_MAX_QUERY_CHARS)
         output = target / file.parent.name / 'results.jsonl' if source.is_dir() else target
         jobs.append((records, previous, output))
     representatives, tasks = {}, {}

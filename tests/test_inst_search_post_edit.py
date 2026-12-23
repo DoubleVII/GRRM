@@ -88,7 +88,7 @@ def test_filtering_and_reference_integrity():
     [
         {"queries": []},
         {"queries": [{"span_id": True, "query": "Meaning?"}]},
-        {"queries": [{"span_id": 0, "query": "x" * 129}]},
+        {"queries": [{"span_id": 0, "query": "x" * 201}]},
         {"queries": [{"span_id": 0, "query": "Meaning?", "need_content": "false"}]},
         {"queries": [{"span_id": 0, "query": "Meaning?", "count": 1}]},
         {"queries": [{"span_id": 0, "query": "Meaning?"}] * 2},

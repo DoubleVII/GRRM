@@ -12,18 +12,20 @@ from copy import deepcopy
 
 from inference.inst_search_post_edit_prompts import PROMPT_VERSION, build_messages
 from utils.candidate_error_protocol import SOURCE_KEYS, identity, locate, validate
-from utils.search_post_edit_protocol import TOOL_SCHEMA, validate_budget, resolve_format
+from utils.search_post_edit_protocol import (
+    DEFAULT_MAX_QUERY_CHARS, query_tool_schema, resolve_format, validate_budget, validate_max_query_chars,
+)
 
 
-def prompt_token_count(tokenizer, messages, span_count, max_search_rounds, *, backend='inst'):
-    schema = deepcopy(TOOL_SCHEMA)
+def prompt_token_count(tokenizer, messages, span_count, max_search_rounds, *, backend='inst',
+                       max_query_chars=DEFAULT_MAX_QUERY_CHARS):
+    schema = query_tool_schema(span_count, max_query_chars)
     # Match TranslationSearchTool's Pydantic serialization used by the agent loop.
     schema["function"]["strict"] = False
-    schema["function"]["parameters"]["properties"]["queries"]["maxItems"] = max(1, span_count)
     options = {}
     if backend == 'fit':
         from inference.run_search_post_edit import build_tools
-        tools = build_tools(span_count, max_search_rounds)
+        tools = build_tools(span_count, max_search_rounds, max_query_chars=max_query_chars)
         options['enable_thinking'] = True
     else:
         tools = [schema] if span_count and max_search_rounds else []
@@ -67,7 +69,9 @@ def build_records(
     include_confidence=False,
     input_type="prediction",
     severity="major",
+    max_query_chars=DEFAULT_MAX_QUERY_CHARS,
 ):
+    validate_max_query_chars(max_query_chars)
     if type(include_confidence) is not bool:
         raise ValueError("include_confidence must be a boolean")
     if type(samples_per_candidate) is not int or samples_per_candidate < 0:
@@ -221,11 +225,12 @@ def build_records(
             budget = budget_rng.randint(1, max_search_rounds) if budget_rng is not None else max_search_rounds
             messages = builder(
                 item, spans, max_search_rounds=budget, include_explanation=include_explanation,
-                include_confidence=include_confidence
+                include_confidence=include_confidence, max_query_chars=max_query_chars,
             )
             token_count = None
             if max_prompt_length:
-                token_count = prompt_token_count(tokenizer, messages, len(spans), budget, backend=backend)
+                token_count = prompt_token_count(tokenizer, messages, len(spans), budget, backend=backend,
+                                                 max_query_chars=max_query_chars)
                 if token_count > max_prompt_length:
                     counts["overlong_prompt"] += 1
                     group_overlong = True
@@ -256,6 +261,7 @@ def build_records(
                 confidence_threshold=threshold,
                 span_count_before_filter=len(result["spans"]),
                 max_search_rounds=budget,
+                max_query_chars=max_query_chars,
                 include_explanation=include_explanation,
                 include_confidence=include_confidence,
                 item_metadata=json.dumps(item, ensure_ascii=False, allow_nan=False),
@@ -369,7 +375,8 @@ def records_from_failed_results(results, *, backend="inst"):
             raise ValueError(f"Saved span_count mismatch for {key}")
         messages = builder(extra, spans, max_search_rounds=extra["max_search_rounds"],
                            include_explanation=normalize_bool(extra.get("include_explanation", False)),
-                           include_confidence=normalize_bool(extra.get("include_confidence", False)))
+                           include_confidence=normalize_bool(extra.get("include_confidence", False)),
+                           max_query_chars=extra.get("max_query_chars", DEFAULT_MAX_QUERY_CHARS))
         records.append(dict(prompt=messages, extra_info=extra))
     return records
 

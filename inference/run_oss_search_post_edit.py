@@ -66,7 +66,7 @@ def predict(records: list[dict], model_path: str, *, base_url: str | list[str],
             tokenizer_path: str | None = None, field_token_limits: dict | None = None,
             max_tool_response_tokens: int = 8192, compress_url_and_score: bool = True,
             force_search: bool | None = None, max_query_chars: int | None = None,
-            query_style: str | None = None) -> list[dict]:
+            query_style: str | None = None, result_callback=None) -> list[dict]:
     """Run ordered native OSS rollouts. Reasoning is preserved in the trace.
 
     base_url names an existing server; use the data entry point for automatic serving.
@@ -86,4 +86,5 @@ def predict(records: list[dict], model_path: str, *, base_url: str | list[str],
         tokenizer_path=tokenizer_path, field_token_limits=field_token_limits,
         max_tool_response_tokens=max_tool_response_tokens,
         compress_url_and_score=normalize_bool(compress_url_and_score),
+        result_callback=result_callback,
     ))

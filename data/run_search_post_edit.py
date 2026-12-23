@@ -1,7 +1,5 @@
 """Run fitted search post-edit on frozen span predictions or prepared tasks."""
 import json
-import copy
-from contextlib import ExitStack
 import sys
 from contextlib import nullcontext
 from pathlib import Path
@@ -11,15 +9,15 @@ if __package__ in (None, ''):
 
 from inference.run_search_post_edit import predict
 from inference.inst_search_post_edit_records import (
-    build_records, sample_search_budgets, records_from_failed_results, merge_retried_results,
+    build_records, sample_search_budgets, records_from_failed_results,
 )
 from data.inst_search_post_edit_input import load_originals, original_path
+from data.search_post_edit_cache import run_post_edit_jobs
 from data.search_post_edit_server import local_model_server
 from utils.hard_protocol import normalize_bool
 from utils.helpers import validate_think_tag
-from utils.jsonl import read_jsonl, write_jsonl
-from utils.candidate_error_protocol import write_json
-from utils.search_post_edit_cache import TaskCache, generation_config, post_edit_task
+from utils.jsonl import read_jsonl
+from utils.search_post_edit_cache import generation_config
 from utils.search_post_edit_eval_io import input_files
 
 
@@ -123,76 +121,22 @@ def main(input_file: str | None = None, output_path: str | None = None,
                 extra.setdefault('query_style', DEFAULT_QUERY_STYLE)
         output = target / file.parent.name / 'results.jsonl' if source.is_dir() else target
         jobs.append((records, previous, output))
-    representatives, tasks = {}, {}
-    manifests = []
-    for records, _, _ in jobs:
-        for record in records:
-            key, task = post_edit_task(record, config, cache_namespace)
-            record['extra_info']['task_key'] = key
-            tasks[key] = task
-            representatives.setdefault(key, record)
-            manifests.append(dict(id=record['extra_info']['id'], task_key=key,
-                spans=record['extra_info']['spans'], confidence_threshold=confidence_threshold))
-    saved = []
-    with ExitStack() as stack:
-        cache = stack.enter_context(TaskCache(cache_dir, 'post_edit', cache_namespace)) if cache_dir else None
-        hits = cache.get_many(tasks) if cache else {}
-        missing = [key for key in tasks if key not in hits]
-        audit = dict(tasks=len(manifests), unique_tasks=len(tasks), cached_unique_tasks=len(hits),
-            new_unique_tasks=len(missing), within_run_duplicates=len(manifests)-len(tasks),
-            namespace=cache_namespace, config=config, manifest=manifests)
-        write_json(str(target) + '.manifest.json', audit)
-        print(json.dumps({k: v for k, v in audit.items() if k not in ('manifest', 'config')}), flush=True)
-        if plan_only:
-            return audit
-        cache_writes = {}
-        if cache:
-            # Flush once on normal completion or while unwinding an exception.
-            stack.callback(cache.save_many, cache_writes, str(target))
-        server = nullcontext(base_url) if base_url is not None or not missing else local_model_server(
+
+    def run(records, *, result_callback):
+        server = nullcontext(base_url) if base_url is not None else local_model_server(
             model_path, vllm_kwargs=vllm_kwargs, port=serve_port, startup_timeout=serve_startup_timeout,
             log_path=serve_log_path or str(target) + '.serve.log')
-        resolved = {key: value['payload'] for key, value in hits.items()}
-        def completed(index, result):
-            key = missing[index]
-            resolved[key] = result
-            if cache and result['status'] == 'ok':
-                cache_writes[key] = dict(result=result, task=tasks[key])
         with server as endpoint:
-            fresh = predict([representatives[k] for k in missing], model_path, base_url=endpoint, workers=workers,
+            return predict(records, model_path, base_url=endpoint, workers=workers,
                 search_service_url=search_service_url, timeout=timeout, trust_env=normalize_bool(trust_env),
                 max_tokens=max_tokens, temperature=temperature, top_p=top_p, think_tag=think_tag,
                 tokenizer_path=tokenizer_path, field_token_limits=field_token_limits,
                 max_tool_response_tokens=max_tool_response_tokens, compress_url_and_score=compress_url_and_score,
-                retry=retry, result_callback=completed) if missing else []
-        # Callbacks collect successes; this pass also supports simple mock predictors.
-        for index, result in enumerate(fresh):
-            key = missing[index]
-            if key not in resolved:
-                completed(index, result)
-        charged = set()
-        for records, previous, output in jobs:
-            result = []
-            for record in records:
-                key = record['extra_info']['task_key']
-                entry = resolved[key]
-                current = copy.deepcopy(entry['result'] if key in hits else entry)
-                current.update(id=record['extra_info']['id'], extra_info=copy.deepcopy(record['extra_info']))
-                is_new = key not in hits and key not in charged
-                current['cache'] = dict(key=key, namespace=cache_namespace,
-                    hit=key in hits, deduplicated=key in charged,
-                    source=hits[key]['source'] if key in hits else str(target))
-                current['execution_cost'] = dict(new_generation_tasks=int(is_new),
-                    new_search_calls=current.get('total_search_calls', current.get('search_calls', 0)) if is_new else 0,
-                    new_search_rounds=current.get('total_search_rounds', current.get('search_rounds', 0)) if is_new else 0)
-                charged.add(key)
-                result.append(current)
-            if previous is not None:
-                result = merge_retried_results(previous, result)
-            write_jsonl(output, result)
-            saved.extend(result)
+                retry=retry, result_callback=result_callback)
 
-    return saved
+    return run_post_edit_jobs(jobs, target=target, config=config, cache_dir=cache_dir,
+        cache_namespace=cache_namespace, plan_only=plan_only,
+        confidence_threshold=confidence_threshold, run=run)
 
 
 if __name__ == '__main__':

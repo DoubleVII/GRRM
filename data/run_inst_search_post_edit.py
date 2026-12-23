@@ -10,6 +10,7 @@ import pandas as pd
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from data.search_post_edit_cache import run_native_post_edit_job
 from inference.run_inst_search_post_edit import predict
 
 
@@ -48,6 +49,10 @@ def main(
     max_response_chars: int | None = None,
     max_query_chars: int | None = None,
     query_style: str | None = None,
+    model_name: str | None = None,
+    cache_dir: str | None = None,
+    cache_namespace: str = "default",
+    plan_only: bool = False,
 ):
     """Run HTTP inference; omitted base_url starts and stops a local vLLM server.
 
@@ -58,6 +63,8 @@ def main(
     randomize_search_rounds samples each budget from [1, max_search_rounds] using seed.
     vllm_kwargs configures the managed server. serve_port=0 selects a free port.
     serve_startup_timeout limits startup; serve_log_path defaults to output_path + '.serve.log'.
+    cache_dir reuses successful results within cache_namespace and requires model_name.
+    plan_only writes the task manifest without running inference.
     """
     from data.inst_search_post_edit_input import (
         load_originals,
@@ -91,6 +98,9 @@ def main(
         raise ValueError("retry must be a nonnegative integer")
     if max_samples < 0 or max_tokens < 1:
         raise ValueError("max_samples must be nonnegative and max_tokens must be positive")
+    if cache_dir and not model_name:
+        raise ValueError("cache_dir requires explicit model_name")
+    plan_only = normalize_bool(plan_only)
     previous = None
     if retry_failed_from:
         from utils.jsonl import read_jsonl
@@ -132,38 +142,48 @@ def main(
             records = sample_search_budgets(records, max_search_rounds, seed=seed)
     if workers < 1 or timeout < 0:
         raise ValueError("workers must be positive and timeout must be nonnegative")
-    server = (
-        nullcontext(base_url) if base_url is not None or not records else
-        local_model_server(
-            model_path, vllm_kwargs=vllm_kwargs, port=serve_port,
-            startup_timeout=serve_startup_timeout,
-            log_path=serve_log_path or str(output_path) + ".serve.log",
-        )
+    options = dict(
+        retry=retry,
+        tokenizer_path=tokenizer_path, field_token_limits=field_token_limits,
+        max_tool_response_tokens=max_tool_response_tokens,
+        compress_url_and_score=normalize_bool(compress_url_and_score),
+        max_response_chars=max_response_chars,
+        search_service_url=search_service_url,
+        workers=workers,
+        timeout=timeout,
+        trust_env=normalize_bool(trust_env),
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        enable_thinking=normalize_bool(enable_thinking),
+        max_query_chars=max_query_chars,
+        query_style=query_style,
     )
-    with server as endpoint:
-        result = predict(
-            records,
-            model_path,
-            base_url=endpoint,
-            retry=retry,
-            tokenizer_path=tokenizer_path, field_token_limits=field_token_limits,
-            max_tool_response_tokens=max_tool_response_tokens,
-            compress_url_and_score=normalize_bool(compress_url_and_score),
-            max_response_chars=max_response_chars,
-            search_service_url=search_service_url,
-            workers=workers,
-            timeout=timeout,
-            trust_env=normalize_bool(trust_env),
-            max_tokens=max_tokens,
-            temperature=temperature,
-            top_p=top_p,
-            enable_thinking=normalize_bool(enable_thinking),
-            max_query_chars=max_query_chars,
-            query_style=query_style,
+
+    def run(records, **callbacks):
+        server = (
+            nullcontext(base_url) if base_url is not None or not records else
+            local_model_server(
+                model_path, vllm_kwargs=vllm_kwargs, port=serve_port,
+                startup_timeout=serve_startup_timeout,
+                log_path=serve_log_path or str(output_path) + ".serve.log",
+            )
         )
-    if previous is not None:
-        result = merge_retried_results(previous, result)
-    write_jsonl(output_path, result)
+        with server as endpoint:
+            return predict(records, model_path, base_url=endpoint, **options, **callbacks)
+
+    if cache_dir or plan_only:
+        result = run_native_post_edit_job(records, previous, backend="inst",
+            target=output_path, model_path=model_path, model_name=model_name, cache_dir=cache_dir,
+            cache_namespace=cache_namespace, plan_only=plan_only,
+            confidence_threshold=confidence_threshold, options=options, run=run)
+        if plan_only:
+            return result
+    else:
+        result = run(records)
+        if previous is not None:
+            result = merge_retried_results(previous, result)
+        write_jsonl(output_path, result)
     print(
         json.dumps(
             {

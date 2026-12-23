@@ -106,6 +106,21 @@ def post_edit_task(record, config, namespace='default'):
     return digest(task), task
 
 
+def native_post_edit_task(record, config, namespace='default'):
+    from inference.inst_search_post_edit_prompts import PROMPT_VERSION as inst_prompt_version
+    from utils.search_post_edit_protocol import query_tool_schema
+
+    extra = record['extra_info']
+    span_count, budget = extra['span_count'], extra['max_search_rounds']
+    limit = extra['max_query_chars']
+    tools = [query_tool_schema(span_count, limit)] if span_count and budget else []
+    version = extra['prompt_version'] if config['backend'] == 'oss' else inst_prompt_version
+    task = dict(schema='post-edit-cache-v1', namespace=namespace, config=config,
+        prompt=record['prompt'], tools=tools, prompt_version=version,
+        max_search_rounds=budget, span_count=span_count, max_query_chars=limit, query_style=extra['query_style'])
+    return digest(task), task
+
+
 def scoring_config(config):
     """Judge identity excludes deployment paths/URLs; Model Name is authoritative."""
     value = copy.deepcopy(config)

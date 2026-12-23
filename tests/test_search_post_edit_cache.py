@@ -3,9 +3,12 @@ import json
 import multiprocessing
 from pathlib import Path
 
+import httpx
 import pandas as pd
 import pytest
 
+from data import run_inst_search_post_edit as inst_editor
+from data import run_oss_search_post_edit as oss_editor
 from data import run_search_post_edit as editor
 from data import run_oss_mt_eval as scorer
 from inference import run_oss_SQM as sqm
@@ -14,9 +17,10 @@ from utils.search_post_edit_cache import TaskCache, generation_config, post_edit
 from utils.candidate_error_protocol import identity
 from tests.test_search_post_edit_eval_pipeline import candidate, prediction
 from tests.test_oss_search_post_edit import prepared_record
+from tests.test_inst_search_post_edit import FINAL_REPLY
 
 
-def mock_editor(monkeypatch, status='ok'):
+def mock_editor(monkeypatch, status='ok', module=editor):
     calls = []
     def run(records, *args, **kwargs):
         calls.append(records)
@@ -26,7 +30,7 @@ def mock_editor(monkeypatch, status='ok'):
         for i, row in enumerate(rows):
             kwargs['result_callback'](i, row)
         return rows
-    monkeypatch.setattr(editor, 'predict', run)
+    monkeypatch.setattr(module, 'predict', run)
     return calls
 
 
@@ -103,6 +107,76 @@ def test_same_input_different_ids_is_deduplicated_and_restored(tmp_path, monkeyp
     assert [r['id'] for r in rows] == [identity(item) for item in items]
     assert sum(r['execution_cost']['new_generation_tasks'] for r in rows) == 1
     assert sum(r['execution_cost']['new_search_calls'] for r in rows) == 3
+
+
+@pytest.mark.parametrize('module,reply,changed', [
+    (oss_editor, '{"translation":"done"}', [{'reasoning_effort': 'high'}, {'force_search': True}]),
+    (inst_editor, FINAL_REPLY, [{'enable_thinking': True}]),
+])
+def test_native_editor_caches_effective_requests(tmp_path, monkeypatch, module, reply, changed):
+    records = [prepared_record(), prepared_record()]
+    records[1]['extra_info']['id'] = 'second'
+    source = tmp_path / 'prepared.parquet'
+    pd.DataFrame(records).to_parquet(source)
+    args = dict(input_file=str(source), model_path='physical-path', model_name='logical-name',
+                cache_dir=str(tmp_path / 'cache'), base_url='http://model/v1', max_query_chars=100)
+    requests = []
+    client_class = httpx.AsyncClient
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={'choices': [{'message': {
+            'role': 'assistant', 'content': reply,
+        }, 'finish_reason': 'stop'}]})
+
+    monkeypatch.setattr(httpx, 'AsyncClient', lambda **kw: client_class(
+        **kw, transport=httpx.MockTransport(respond),
+    ))
+    first = module.main(**args, output_path=str(tmp_path / 'first.jsonl'))
+    assert len(requests) == 1
+    assert [row['id'] for row in first] == [row['extra_info']['id'] for row in records]
+    assert first[1]['cache']['deduplicated'] is True
+    assert sum(row['execution_cost']['new_generation_tasks'] for row in first) == 1
+    key = first[0]['cache']['key']
+    with TaskCache(args['cache_dir'], 'post_edit') as cache:
+        task = cache.get(key)['payload']['task']
+    assert task['prompt'] == requests[0]['messages']
+    assert task['tools'] == requests[0]['tools']
+    with pytest.raises(ValueError, match='explicit model_name'):
+        module.main(**dict(args, model_name=None), output_path=str(tmp_path / 'invalid.jsonl'))
+
+    from data import search_post_edit_server
+    monkeypatch.setattr(search_post_edit_server, 'local_model_server', lambda *a, **kw: pytest.fail('Server started'))
+    args.update(model_path='new-path', base_url=None)
+    second = module.main(**args, output_path=str(tmp_path / 'second.jsonl'))
+    assert len(requests) == 1
+    assert all(row['cache']['hit'] and row['execution_cost']['new_generation_tasks'] == 0 for row in second)
+    assert all(row['extra_info']['post_edit_model'] == 'new-path' for row in second)
+
+    for overrides in [*changed, {'query_style': 'natural'}, {'max_query_chars': 101}, {'cache_namespace': 'new'}]:
+        output = tmp_path / 'plan.jsonl'
+        plan = module.main(**dict(args, **overrides), output_path=str(output), plan_only=True)
+        assert plan['new_unique_tasks'] == 1
+        assert plan['manifest'][0]['task_key'] != key
+        assert not output.exists()
+        assert json.loads(output.with_suffix('.jsonl.manifest.json').read_text()) == plan
+
+
+@pytest.mark.parametrize('module', [oss_editor, inst_editor])
+def test_native_editor_retry_reuses_only_successes(tmp_path, monkeypatch, module):
+    args = editor_input(tmp_path)
+    fail_path = tmp_path / 'failed.jsonl'
+    calls = mock_editor(monkeypatch, status='failed', module=module)
+    failed, = module.main(**args, output_path=str(fail_path))
+    assert failed['status'] == 'failed'
+    assert len(calls) == 1
+    assert not Path(args['cache_dir']).exists()
+    calls = mock_editor(monkeypatch, module=module)
+    module.main(**args, output_path=str(tmp_path / 'success.jsonl'))
+    recovered, = module.main(**args, retry_failed_from=str(fail_path), output_path=str(tmp_path / 'retry.jsonl'))
+    assert len(calls) == 1
+    assert recovered['cache']['hit'] is True
+    assert recovered['previous_runs'] == [failed]
 
 
 def mock_judge(monkeypatch):
@@ -315,18 +389,19 @@ def test_batch_save_uses_one_lock_and_preserves_existing_entries(tmp_path, monke
         assert cache.get('new2')['payload']['value'] == 3
 
 
-def test_editor_flushes_completed_results_on_exception(tmp_path, monkeypatch):
+@pytest.mark.parametrize('module', [editor, oss_editor, inst_editor])
+def test_editor_flushes_completed_results_on_exception(tmp_path, monkeypatch, module):
     args = editor_input(tmp_path)
-    mock_editor(monkeypatch)
-    original = editor.predict
+    mock_editor(monkeypatch, module=module)
+    original = module.predict
     def fail(*a, **kw):
         original(*a, **kw)
         raise RuntimeError('interrupted')
-    monkeypatch.setattr(editor, 'predict', fail)
+    monkeypatch.setattr(module, 'predict', fail)
     with pytest.raises(RuntimeError, match='interrupted'):
-        editor.main(**args, output_path=str(tmp_path/'failed.jsonl'))
-    monkeypatch.setattr(editor, 'predict', lambda *a, **kw: pytest.fail('Generation called'))
-    result = editor.main(**args, output_path=str(tmp_path/'recovered.jsonl'))
+        module.main(**args, output_path=str(tmp_path/'failed.jsonl'))
+    monkeypatch.setattr(module, 'predict', lambda *a, **kw: pytest.fail('Generation called'))
+    result = module.main(**args, output_path=str(tmp_path/'recovered.jsonl'))
     assert result[0]['cache']['hit'] is True
 
 

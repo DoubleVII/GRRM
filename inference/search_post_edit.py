@@ -34,6 +34,25 @@ from utils.search_post_edit_protocol import (
 )
 
 
+def prepare_prompt(record, *, backend, max_query_chars=None, query_style=None):
+    extra = dict(record["extra_info"])
+    if max_query_chars is None:
+        max_query_chars = extra.get("max_query_chars", DEFAULT_MAX_QUERY_CHARS)
+    extra["max_query_chars"] = validate_max_query_chars(max_query_chars)
+    if query_style is None:
+        query_style = extra.get("query_style", DEFAULT_QUERY_STYLE)
+    extra["query_style"] = validate_query_style(query_style)
+    messages = copy.deepcopy(list(record["prompt"]))
+    validate_budget(extra["max_search_rounds"])
+    if backend == "inst":
+        system = next((message for message in messages if message["role"] == "system"), None)
+        if system is not None:
+            system["content"] = with_query_guidance(system["content"], max_query_chars, query_style)
+        elif extra["span_count"] and extra["max_search_rounds"]:
+            messages.insert(0, {"role": "system", "content": with_query_guidance("", max_query_chars, query_style)})
+    return messages, extra
+
+
 async def post_edit_one(
     record,
     model_client,
@@ -62,30 +81,19 @@ async def post_edit_one(
         max_tool_response_tokens=max_tool_response_tokens, compress_url_and_score=compress_url_and_score))
     if tokenizer is None:
         tokenizer = await asyncio.to_thread(load_evidence_tokenizer, tokenizer_path or model_path)
-    extra = dict(record["extra_info"])
-    if max_query_chars is None:
-        max_query_chars = extra.get("max_query_chars", DEFAULT_MAX_QUERY_CHARS)
-    extra["max_query_chars"] = validate_max_query_chars(max_query_chars)
-    if query_style is None:
-        query_style = extra.get("query_style", DEFAULT_QUERY_STYLE)
-    extra["query_style"] = validate_query_style(query_style)
+    messages, extra = prepare_prompt(
+        record, backend=backend, max_query_chars=max_query_chars, query_style=query_style,
+    )
+    max_query_chars, query_style = extra["max_query_chars"], extra["query_style"]
     rounds = calls = 0
     tool_attempts = 0
     query_repair_used = False
     trace = []
-    messages = copy.deepcopy(list(record["prompt"]))
     max_rounds = extra["max_search_rounds"]
-    validate_budget(max_rounds)
     span_count = extra["span_count"]
     schema = query_tool_schema(span_count, max_query_chars)
     if backend == "fit" and span_count and max_rounds:
         schema = build_fit_tools(span_count, max_rounds, max_query_chars=max_query_chars)[0]
-    if backend == "inst":
-        system = next((message for message in messages if message["role"] == "system"), None)
-        if system is not None:
-            system["content"] = with_query_guidance(system["content"], max_query_chars, query_style)
-        elif span_count and max_rounds:
-            messages.insert(0, {"role": "system", "content": with_query_guidance("", max_query_chars, query_style)})
     output = {
         "id": extra["id"],
         "status": "failed",

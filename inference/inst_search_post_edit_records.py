@@ -11,7 +11,7 @@ from collections import Counter
 from copy import deepcopy
 
 from inference.inst_search_post_edit_prompts import PROMPT_VERSION, build_messages
-from utils.candidate_error_protocol import SOURCE_KEYS, identity, locate, validate
+from utils.candidate_error_protocol import SOURCE_KEYS, identity, locate
 from utils.search_post_edit_protocol import (
     DEFAULT_MAX_QUERY_CHARS, DEFAULT_QUERY_STYLE, query_tool_schema, resolve_format,
     validate_budget, validate_max_query_chars, validate_query_style,
@@ -49,6 +49,17 @@ def optional_text(value, field):
     return value
 
 
+def valid_item(item):
+    return (
+        isinstance(item, dict)
+        and all(
+            isinstance(item.get(key), str) and item[key].strip()
+            for key in (*SOURCE_KEYS, "data_id", "candidate_model")
+        )
+        and all(type(item.get(key)) is int and item[key] >= 0 for key in ("row_id", "candidate_index"))
+    )
+
+
 def build_records(
     rows,
     originals=None,
@@ -68,8 +79,6 @@ def build_records(
     seed=114514,
     samples_per_candidate=0,
     include_confidence=False,
-    input_type="prediction",
-    severity="major",
     max_query_chars=DEFAULT_MAX_QUERY_CHARS,
     query_style=DEFAULT_QUERY_STYLE,
 ):
@@ -83,16 +92,6 @@ def build_records(
         raise ValueError("samples_per_candidate and confidence_threshold are mutually exclusive")
     if samples_per_candidate and type(seed) is not int:
         raise ValueError("seed must be an integer")
-    if input_type not in ("prediction", "annotation"):
-        raise ValueError("input_type must be prediction or annotation")
-    if input_type == "annotation":
-        if severity not in ("major", "minor", "all"):
-            raise ValueError("severity must be major, minor or all")
-        include_explanation = False
-        if samples_per_candidate or include_confidence:
-            raise ValueError("Annotation input does not support confidence sampling or confidence inputs")
-        if confidence_threshold is not None:
-            raise ValueError("Annotation input does not support confidence filtering")
     if backend == "oss":
         from inference.oss_search_post_edit_prompts import PROMPT_VERSION as version, build_messages as builder
     elif backend == "inst":
@@ -128,14 +127,7 @@ def build_records(
     for row in rows:
         counts["total"] += 1
         item = row.get("item")
-        if (
-            not isinstance(item, dict)
-            or any(
-                not isinstance(item.get(k), str) or not item[k].strip()
-                for k in (*SOURCE_KEYS, "data_id", "candidate_model")
-            )
-            or any(type(item.get(k)) is not int or item[k] < 0 for k in ("row_id", "candidate_index"))
-        ):
+        if not valid_item(item):
             counts["invalid_item"] += 1
             continue
         key = identity(item)
@@ -152,18 +144,6 @@ def build_records(
         if not isinstance(result, dict) or not isinstance(result.get("spans"), list):
             counts["invalid_result"] += 1
             continue
-        annotation_spans = None
-        if input_type == "annotation":
-            parsed = validate(result, item, scoring="severity")
-            if parsed is None:
-                counts["invalid_annotation"] += 1
-                continue
-            annotation_spans = result["spans"]
-            counts["minor_spans"] += sum(s["severity"] == "minor" for s in parsed["spans"])
-            counts["unanchored_spans"] += sum(s["source_span"] is None for s in parsed["spans"])
-            result = {"spans": [s for s in parsed["spans"]
-                                if (severity == "all" or s["severity"] == severity)
-                                and s["source_span"] is not None]}
         spans = []
         try:
             for span in result["spans"]:
@@ -270,15 +250,6 @@ def build_records(
                 include_confidence=include_confidence,
                 item_metadata=json.dumps(item, ensure_ascii=False, allow_nan=False),
             )
-            if input_type == "annotation":
-                extra.pop("prediction_path")
-                extra.pop("predicted_spans")
-                extra.pop("confidence_threshold")
-                extra.update(
-                    annotation_path=str(prediction_path),
-                    severity=severity,
-                    annotated_spans=json.dumps(annotation_spans, ensure_ascii=False, allow_nan=False),
-                )
             if max_prompt_length:
                 extra.update(
                     prompt_token_count=token_count,

@@ -23,8 +23,7 @@ def original_path(predictions, candidate_data_path=None):
         path = Path(candidate_data_path)
         return path / f"{predictions.parent.name}.parquet" if path.is_dir() else path
     root = predictions.parent.parent
-    for marker in (".error_predictions", ".error_annotations"):
-        if marker in root.name:
-            name = root.name.split(marker, 1)[0]
-            return root.parent / name / f"{predictions.parent.name}.parquet"
+    if ".error_predictions" in root.name:
+        name = root.name.split(".error_predictions", 1)[0]
+        return root.parent / name / f"{predictions.parent.name}.parquet"
     raise ValueError("Cannot infer original Parquet; pass --candidate_data_path explicitly")

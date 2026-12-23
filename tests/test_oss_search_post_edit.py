@@ -10,6 +10,7 @@ from inference.oss_search_post_edit_prompts import FORCE_SEARCH_PROMPT_VERSION, 
 from inference.run_oss_search_post_edit import predict, prepare_records
 from utils.oss_search_post_edit_protocol import parse_turn
 from utils.search_post_edit_protocol import ProtocolError
+from utils.jsonl import write_jsonl
 
 
 def prepared_record(rounds=2):
@@ -166,3 +167,44 @@ def test_oss_data_entry_point_converts_inst_parquet(tmp_path, monkeypatch, force
     assert result[0]["extra_info"]["prompt_version"] == (
         FORCE_SEARCH_PROMPT_VERSION if force_search else PROMPT_VERSION
     )
+
+
+@pytest.mark.parametrize("with_manifest", [False, True])
+def test_oss_data_entry_point_accepts_annotation_span_rows(tmp_path, monkeypatch, with_manifest):
+    from data import run_oss_search_post_edit
+    from scripts.extract_search_post_edit_predictions import main as extract
+    from scripts.validate_search_post_edit_inputs import main as validate_inputs
+
+    record = prepared_record()
+    item = json.loads(record["extra_info"]["item_metadata"])
+    original = tmp_path / "tiny.parquet"
+    pd.DataFrame([item]).to_parquet(original)
+    source = tmp_path / "tiny.jsonl"
+    annotations = tmp_path / "final.jsonl"
+    row = dict(id=record["extra_info"]["id"], item=item, status="ok", result={"spans": [
+        dict(source_span="beta", severity="minor", explanation="REFERENCE_HINT",
+             error_type="meaning", external_info_need="unlikely"),
+        dict(source_span=None, severity="major", explanation="UNANCHORED",
+             error_type="addition", external_info_need="unlikely"),
+    ]})
+    if not with_manifest:
+        row["annotation_method"] = "independent_review_adjudication"
+    write_jsonl(annotations, [row])
+    extract(str(original), str(annotations), str(source), input_format="annotation")
+    if not with_manifest:
+        source.with_suffix(".jsonl.manifest.json").unlink()
+    directories = dict(candidate_data_dir=str(tmp_path), span_data_dir=str(tmp_path))
+    with pytest.raises(ValueError, match="annotation spans require"):
+        validate_inputs("tiny", include_explanation=True, **directories)
+    assert validate_inputs("tiny", **directories)["tiny"]["saved"] == 1
+
+    def mock_predict(records, *args, **kwargs):
+        prepared, = prepare_records(records)
+        payload = json.loads(prepared["prompt"][1]["content"])
+        assert payload["spans"] == [{"span_id": 0, "source_span": "beta"}]
+        assert not prepared["extra_info"]["include_explanation"]
+        return [dict(status="ok", translation="done", search_calls=0)]
+
+    monkeypatch.setattr(run_oss_search_post_edit, "predict", mock_predict)
+    run_oss_search_post_edit.main(str(source), str(tmp_path / "result.jsonl"), "oss",
+                                 base_url="http://model/v1", candidate_data_path=str(original))

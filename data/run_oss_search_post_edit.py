@@ -57,6 +57,7 @@ def main(
     Omit it to reuse saved settings or use optional search for new records.
     max_query_chars overrides the saved query limit (200 Unicode characters for new records).
     query_style selects google (default for new records) or natural.
+    Span JSONL uses result.spans. Validate annotation input options before running inference.
     confidence_threshold filters JSONL spans before empty-span and sample limits.
     randomize_search_rounds samples each budget from [1, max_search_rounds] using seed.
     vllm_kwargs configures the managed server. serve_port=0 selects a free port.
@@ -70,7 +71,7 @@ def main(
         build_records, sample_search_budgets, records_from_failed_results, merge_retried_results,
     )
     from data.search_post_edit_server import local_model_server
-    from utils.jsonl import iter_jsonl_objects as load_annotation_file, write_jsonl
+    from utils.jsonl import iter_jsonl_objects, write_jsonl
     from utils.hard_protocol import normalize_bool
 
     from utils.search_post_edit_protocol import evidence_config, validate_max_query_chars, validate_query_style
@@ -122,7 +123,7 @@ def main(
                 records = records[:max_samples]
         else:
             records, counts = build_records(
-                load_annotation_file(path),
+                iter_jsonl_objects(path),
                 load_originals(original_path(path, candidate_data_path)),
                 max_search_rounds=max_search_rounds,
                 include_explanation=normalize_bool(include_explanation),

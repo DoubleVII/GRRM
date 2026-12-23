@@ -6,11 +6,24 @@ from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUI
 from utils.search_post_edit_protocol import VERSION, validate_budget
 
 PROMPT_VERSION = VERSION + "-oss-native"
+FORCE_SEARCH_PROMPT_VERSION = PROMPT_VERSION + "-mandatory-search"
+
+FORCE_SEARCH_INSTRUCTIONS = TASK_INSTRUCTIONS.replace(
+    "If the candidate is already correct, return it unchanged without searching.",
+    "If the candidate is already correct, return it unchanged after searching.",
+).replace(
+    "You may search zero times.",
+    "Search is mandatory. Call translation_search_batch at least once and wait for its response "
+    "before returning the final translation, even if you see no errors in the candidate. "
+    "Use the search to verify your reading of at least one marked source span.",
+)
 
 
-def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True, include_confidence=False):
+def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True,
+                   include_confidence=False, force_search=False):
     validate_budget(max_search_rounds)
-    system = TASK_INSTRUCTIONS + (
+    instructions = FORCE_SEARCH_INSTRUCTIONS if force_search and spans and max_search_rounds else TASK_INSTRUCTIONS
+    system = instructions + (
         "Use your native reasoning to assess uncertain meanings, evidence relevance, and the remaining "
         "search budget. Before searching, decide what evidence is needed. Call the actual native tool "
         "and wait for its response. When finished, return only a JSON object:\n"

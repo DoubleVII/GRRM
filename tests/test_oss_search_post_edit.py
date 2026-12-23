@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from inference.inst_search_post_edit_records import build_records
-from inference.oss_search_post_edit_prompts import PROMPT_VERSION
+from inference.oss_search_post_edit_prompts import FORCE_SEARCH_PROMPT_VERSION, PROMPT_VERSION
 from inference.run_oss_search_post_edit import predict, prepare_records
 from utils.oss_search_post_edit_protocol import parse_turn
 from utils.search_post_edit_protocol import ProtocolError
@@ -92,6 +92,25 @@ def test_oss_prompt_rebuilt_for_inst_parquet_and_flags():
     assert "# Analysis" not in json.dumps(converted["prompt"])
 
 
+@pytest.mark.parametrize("rounds,has_spans", [(2, True), (0, True), (2, False)])
+def test_oss_force_search_prompt(rounds, has_spans):
+    row = prepared_record(rounds)
+    if not has_spans:
+        row["extra_info"].update(spans="[]", span_count=0)
+    default, = prepare_records([row])
+    forced, = prepare_records([row], force_search=True)
+    system = forced["prompt"][0]["content"]
+    enabled = bool(rounds and has_spans)
+    assert ("Search is mandatory." in system) is enabled
+    assert ("without searching" in system) is not enabled
+    assert ("You may search zero times." in system) is not enabled
+    assert "Queries must be natural-language questions" in system
+    assert forced["extra_info"]["prompt_version"] == (FORCE_SEARCH_PROMPT_VERSION if enabled else PROMPT_VERSION)
+    assert forced["prompt"][1] == default["prompt"][1]
+    assert prepare_records([forced]) == [forced]
+    assert prepare_records([forced], force_search=False) == [default]
+
+
 @pytest.mark.parametrize("status", [401, 503])
 @pytest.mark.parametrize("failing_service", ["model", "search"])
 def test_oss_service_errors_are_reported(monkeypatch, status, failing_service):
@@ -114,7 +133,8 @@ def test_oss_service_errors_are_reported(monkeypatch, status, failing_service):
     assert result["translation"] is None
 
 
-def test_oss_data_entry_point_converts_inst_parquet(tmp_path, monkeypatch):
+@pytest.mark.parametrize("force_search", [False, True])
+def test_oss_data_entry_point_converts_inst_parquet(tmp_path, monkeypatch, force_search):
     from data.run_oss_search_post_edit import main
 
     source, output = tmp_path / "input.parquet", tmp_path / "output.jsonl"
@@ -131,7 +151,11 @@ def test_oss_data_entry_point_converts_inst_parquet(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client_class(
         **kw, transport=httpx.MockTransport(reply),
     ))
-    result = main(str(source), str(output), "oss", base_url="http://model/v1")
+    result = main(str(source), str(output), "oss", base_url="http://model/v1", force_search=force_search)
     assert json.loads(output.read_text())["translation"] == result[0]["translation"] == "done"
     assert "# Analysis" not in requests[0]["messages"][0]["content"]
-    assert result[0]["extra_info"]["prompt_version"] == PROMPT_VERSION
+    assert ("Search is mandatory." in requests[0]["messages"][0]["content"]) is force_search
+    assert result[0]["extra_info"]["force_search"] is force_search
+    assert result[0]["extra_info"]["prompt_version"] == (
+        FORCE_SEARCH_PROMPT_VERSION if force_search else PROMPT_VERSION
+    )

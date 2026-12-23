@@ -46,10 +46,13 @@ def main(
     max_tool_response_tokens: int = 8192,
     compress_url_and_score: bool = True,
     max_response_chars: int | None = None,
+    force_search: bool | None = None,
 ):
     """Run HTTP inference; omitted base_url starts and stops a local vLLM server.
 
     retry_failed_from reruns saved failures and merges results, preserving sampled budgets.
+    force_search enables the mandatory-search prompt for nonempty spans with a positive budget.
+    Omit it to reuse saved settings or use optional search for new records.
     confidence_threshold filters JSONL spans before empty-span and sample limits.
     randomize_search_rounds samples each budget from [1, max_search_rounds] using seed.
     vllm_kwargs configures the managed server. serve_port=0 selects a free port.
@@ -68,6 +71,8 @@ def main(
 
     from utils.search_post_edit_protocol import evidence_config
 
+    if force_search is not None:
+        force_search = normalize_bool(force_search)
     if max_response_chars is not None:
         raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
     evidence_config(dict(field_token_limits=field_token_limits,
@@ -151,6 +156,7 @@ def main(
             temperature=temperature,
             top_p=top_p,
             reasoning_effort=reasoning_effort,
+            force_search=force_search,
         )
     if previous is not None:
         result = merge_retried_results(previous, result)

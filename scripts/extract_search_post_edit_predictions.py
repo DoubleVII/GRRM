@@ -12,9 +12,14 @@ from utils.search_post_edit_eval_io import candidate_rows, input_files
 
 
 def main(candidate_data_path: str, prediction_path: str, output_path: str,
-         input_format: str = 'prediction'):
+         input_format: str = 'prediction', severity: str = 'all'):
+    """Select frozen candidate spans, keeping only source-anchored annotations."""
     if input_format not in ('prediction', 'annotation'):
         raise ValueError("input_format must be 'prediction' or 'annotation'")
+    if severity not in ('all', 'major', 'minor'):
+        raise ValueError("severity must be 'all', 'major', or 'minor'")
+    if input_format == 'prediction' and severity != 'all':
+        raise ValueError("severity filtering requires input_format=annotation")
     candidates = candidate_rows(candidate_data_path)
     source, target = Path(prediction_path), Path(output_path)
     if source.resolve() == target.resolve() or (source.is_dir() and source.resolve() in target.resolve().parents):
@@ -54,6 +59,17 @@ def main(candidate_data_path: str, prediction_path: str, output_path: str,
             raise ValueError(f'Original/prediction mismatch: {key}')
         if row.get('status') not in ('ok', 'failed'):
             raise ValueError(f'Invalid prediction status: {key}')
+        if input_format == 'annotation' and row['status'] == 'ok':
+            result = row.get('result')
+            spans = result.get('spans') if isinstance(result, dict) else None
+            if not isinstance(spans, list) or any(
+                not isinstance(span, dict) or 'source_span' not in span
+                or span.get('severity') not in ('major', 'minor') for span in spans
+            ):
+                raise ValueError(f'Invalid annotation spans: {key}')
+            anchored = [span for span in spans if span['source_span'] is not None
+                        and (severity == 'all' or span['severity'] == severity)]
+            row = dict(row, result=dict(result, spans=anchored))
         groups.setdefault(original['data_id'], []).append(row)
     for name, rows in sorted(groups.items()):
         output = target if target.suffix == '.jsonl' else target / name / 'predictions.jsonl'
@@ -64,6 +80,9 @@ def main(candidate_data_path: str, prediction_path: str, output_path: str,
                  input_format=input_format,
                  selected_count=len(candidates), selection_digest=digest(sorted(candidates)),
                  by_data_id={k: len(v) for k, v in groups.items()})
+    if input_format == 'annotation':
+        audit['severity'] = severity
+        audit['source_anchored_only'] = True
     write_json(str(target) + '.manifest.json' if target.suffix == '.jsonl' else target / 'manifest.json', audit)
     return audit
 

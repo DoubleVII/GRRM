@@ -92,25 +92,39 @@ def test_failed_postedit_never_loads_model(tmp_path, monkeypatch):
     assert read_jsonl(output)[0]['status'] == 'upstream_failed'
 
 
-def test_extract_annotation_format(tmp_path):
+@pytest.mark.parametrize('severity', ['all', 'major', 'minor'])
+def test_extract_annotation_format(tmp_path, severity):
     from scripts.extract_search_post_edit_predictions import main as extract
 
     item = candidate(data_id='tiny')
+    minor_only_item = candidate(row_id=1, data_id='tiny')
     selected = tmp_path / 'selected.parquet'
-    pd.DataFrame([item]).to_parquet(selected)
+    pd.DataFrame([item, minor_only_item]).to_parquet(selected)
     annotations = tmp_path / 'annotations' / 'tiny' / 'final.jsonl'
     spans = [dict(source_span='alpha', source_start=0, source_end=5, severity='major',
-                  error_type='meaning', external_info_need='unlikely', explanation='error')]
+                  error_type='meaning', external_info_need='unlikely', explanation='error'),
+             dict(source_span='beta', source_start=6, source_end=10, severity='minor',
+                  error_type='grammar', external_info_need='unlikely', explanation='minor error'),
+             dict(source_span=None, severity='major', error_type='addition',
+                  external_info_need='unlikely', explanation='unanchored addition')]
     annotation = dict(id=identity(item), item=item, status='ok',
                       independent_annotation={'spans': spans})
-    write_jsonl(annotations, [annotation])
+    minor_only = dict(id=identity(minor_only_item), item=minor_only_item, status='ok',
+                      result={'spans': spans[1:2]})
+    write_jsonl(annotations, [annotation, minor_only])
     output = tmp_path / 'extracted'
 
-    extract(str(selected), str(annotations.parents[1]), str(output), input_format='annotation')
+    audit = extract(str(selected), str(annotations.parents[1]), str(output),
+                    input_format='annotation', severity=severity)
 
-    extracted = read_jsonl(output / 'tiny' / 'predictions.jsonl')[0]
-    assert extracted['result'] == {'spans': spans}
+    extracted, extracted_minor_only = read_jsonl(output / 'tiny' / 'predictions.jsonl')
+    assert audit['severity'] == severity and audit['selected_count'] == 2
+    assert extracted['result']['spans'] == [
+        s for s in spans if s['source_span'] is not None and severity in ('all', s['severity'])
+    ]
     assert extracted['item'] == item
+    assert extracted_minor_only['id'] == identity(minor_only_item)
+    assert extracted_minor_only['result']['spans'] == ([] if severity == 'major' else spans[1:2])
 
 
 def score_row(i, value):

@@ -69,7 +69,8 @@ def convert_trace(row, *, think_tag):
             raise ProtocolError('invalid_item')
     if not isinstance(extra['candidate'], str):
         raise ProtocolError('invalid_item')
-    prepared = prepare_records([row], think_tag=think_tag)[0]
+    prepared = prepare_records([row], think_tag=think_tag, query_style=extra.get('query_style', 'natural'))[0]
+    query_style = prepared['extra_info']['query_style']
     trace = row['trace']
     if not isinstance(trace, list) or not trace:
         raise ProtocolError('empty_trace')
@@ -115,7 +116,8 @@ def convert_trace(row, *, think_tag):
                 if rounds >= extra['max_search_rounds']:
                     raise ProtocolError('search_round_budget_exhausted')
                 queries = validate_queries(value, extra['span_count'],
-                                           max_query_chars=prepared['extra_info']['max_query_chars'])
+                                           max_query_chars=prepared['extra_info']['max_query_chars'],
+                                           query_style=query_style)
                 rounds += 1
                 calls += len(queries['queries'])
                 pending = (assistant['tool_calls'][0]['id'], queries)
@@ -137,7 +139,7 @@ def convert_trace(row, *, think_tag):
                 raise ProtocolError('inconsistent_tool_response')
             if 'queries' in turn and validate_queries(
                     {'queries': turn['queries']}, extra['span_count'],
-                    max_query_chars=prepared['extra_info']['max_query_chars']) != pending[1]:
+                    max_query_chars=prepared['extra_info']['max_query_chars'], query_style=query_style) != pending[1]:
                 raise ProtocolError('inconsistent_tool_queries')
             messages.append(dict(role='tool', tool_call_id=pending[0], content=content))
             pending = None

@@ -6,19 +6,20 @@ import json
 
 from inference.inst_search_post_edit_prompts import EXPLANATION_GUIDANCE
 from inference.search_post_edit import predict_async as _predict_async
-from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUIDANCE, span_confidence, with_query_length
+from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUIDANCE, span_confidence, with_query_guidance
 from utils.hard_protocol import normalize_bool
 from utils.helpers import validate_think_tag
-from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, VERSION, validate_budget
+from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, DEFAULT_QUERY_STYLE, VERSION, validate_budget
 from utils.fit_search_post_edit_protocol import build_tools
 
 PROMPT_VERSION = VERSION + '-fit-query-repair'
 
 
 def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True, include_confidence=False,
-                   max_query_chars=DEFAULT_MAX_QUERY_CHARS):
+                   max_query_chars=DEFAULT_MAX_QUERY_CHARS,
+                   query_style=DEFAULT_QUERY_STYLE):
     validate_budget(max_search_rounds)
-    system = with_query_length(TASK_INSTRUCTIONS, max_query_chars)
+    system = with_query_guidance(TASK_INSTRUCTIONS, max_query_chars, query_style)
     if include_explanation:
         system = system.replace('errors, not proven errors.',
                                 'errors, not proven errors.' + EXPLANATION_GUIDANCE)
@@ -38,7 +39,7 @@ def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True
             dict(role='user', content=json.dumps(data, ensure_ascii=False, allow_nan=False))]
 
 
-def prepare_records(records, *, think_tag='think', max_query_chars=None):
+def prepare_records(records, *, think_tag='think', max_query_chars=None, query_style=None):
     validate_think_tag(think_tag)
     prepared = []
     for record in records:
@@ -50,22 +51,25 @@ def prepare_records(records, *, think_tag='think', max_query_chars=None):
         if not isinstance(spans, list) or len(spans) != extra['span_count']:
             raise ValueError('span_count does not match spans')
         limit = extra.get('max_query_chars', DEFAULT_MAX_QUERY_CHARS) if max_query_chars is None else max_query_chars
+        style = extra.get('query_style', DEFAULT_QUERY_STYLE) if query_style is None else query_style
         build_tools(extra['span_count'], extra['max_search_rounds'], max_query_chars=limit)
         row['prompt'] = build_messages(
             extra, spans, max_search_rounds=extra['max_search_rounds'],
             include_explanation=normalize_bool(extra.get('include_explanation', True)),
-            include_confidence=normalize_bool(extra.get('include_confidence', False)), max_query_chars=limit)
+            include_confidence=normalize_bool(extra.get('include_confidence', False)), max_query_chars=limit, query_style=style)
         extra.update(prompt_version=PROMPT_VERSION, task='search_post_edit', think_tag=think_tag,
-                     max_query_chars=limit)
+                     max_query_chars=limit, query_style=style)
         row['data_source'] = 'search_post_edit'
         prepared.append(row)
     return prepared
 
 
-async def predict_async(records, model_path, *, base_url, think_tag='think', max_query_chars=None, **options):
+async def predict_async(records, model_path, *, base_url, think_tag='think', max_query_chars=None,
+                        query_style=None, **options):
     validate_think_tag(think_tag)
     return await _predict_async(
-        prepare_records(records, think_tag=think_tag, max_query_chars=max_query_chars), model_path, base_url=base_url,
+        prepare_records(records, think_tag=think_tag, max_query_chars=max_query_chars, query_style=query_style),
+        model_path, base_url=base_url,
         backend='fit', think_tag=think_tag, **options)
 
 
@@ -76,7 +80,7 @@ def predict(records: list[dict], model_path: str, *, base_url: str | list[str],
             trust_env: bool = False, max_response_chars: int | None = None, retry: int = 0, result_callback=None,
             tokenizer_path: str | None = None, field_token_limits: dict | None = None,
             max_tool_response_tokens: int = 8192, compress_url_and_score: bool = True,
-            max_query_chars: int | None = None):
+            max_query_chars: int | None = None, query_style: str | None = None):
     """Run ordered fitted-model rollouts; the server must preserve thinking tags in content."""
     if type(max_tokens) is not int or max_tokens < 1:
         raise ValueError('max_tokens must be positive')
@@ -87,6 +91,6 @@ def predict(records: list[dict], model_path: str, *, base_url: str | list[str],
         trust_env=normalize_bool(trust_env), max_response_chars=max_response_chars,
         tokenizer_path=tokenizer_path, field_token_limits=field_token_limits,
         max_tool_response_tokens=max_tool_response_tokens,
-        max_query_chars=max_query_chars,
+        max_query_chars=max_query_chars, query_style=query_style,
         compress_url_and_score=normalize_bool(compress_url_and_score),
         result_callback=result_callback))

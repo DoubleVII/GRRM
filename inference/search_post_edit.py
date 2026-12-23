@@ -8,7 +8,7 @@ from contextlib import AsyncExitStack
 
 import httpx
 from tqdm import tqdm
-from inference.search_post_edit_prompts import with_query_length
+from inference.search_post_edit_prompts import with_query_guidance
 from utils.fit_search_post_edit_protocol import (
     build_tools as build_fit_tools,
 )
@@ -18,6 +18,7 @@ from utils.fit_search_post_edit_protocol import (
 from utils.oss_search_post_edit_protocol import parse_turn as parse_oss_turn
 from utils.search_post_edit_protocol import (
     DEFAULT_MAX_QUERY_CHARS,
+    DEFAULT_QUERY_STYLE,
     EvidenceBudgetError,
     ProtocolError,
     QueryTooLong,
@@ -29,6 +30,7 @@ from utils.search_post_edit_protocol import (
     validate_budget,
     validate_max_query_chars,
     validate_queries,
+    validate_query_style,
 )
 
 
@@ -52,6 +54,7 @@ async def post_edit_one(
     reasoning_effort="medium",
     think_tag="think",
     max_query_chars=None,
+    query_style=None,
 ):
     if max_response_chars is not None:
         raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
@@ -63,6 +66,9 @@ async def post_edit_one(
     if max_query_chars is None:
         max_query_chars = extra.get("max_query_chars", DEFAULT_MAX_QUERY_CHARS)
     extra["max_query_chars"] = validate_max_query_chars(max_query_chars)
+    if query_style is None:
+        query_style = extra.get("query_style", DEFAULT_QUERY_STYLE)
+    extra["query_style"] = validate_query_style(query_style)
     rounds = calls = 0
     tool_attempts = 0
     query_repair_used = False
@@ -77,9 +83,9 @@ async def post_edit_one(
     if backend == "inst":
         system = next((message for message in messages if message["role"] == "system"), None)
         if system is not None:
-            system["content"] = with_query_length(system["content"], max_query_chars)
+            system["content"] = with_query_guidance(system["content"], max_query_chars, query_style)
         elif span_count and max_rounds:
-            messages.insert(0, {"role": "system", "content": with_query_length("", max_query_chars).strip()})
+            messages.insert(0, {"role": "system", "content": with_query_guidance("", max_query_chars, query_style)})
     output = {
         "id": extra["id"],
         "status": "failed",
@@ -158,7 +164,7 @@ async def post_edit_one(
             try:
                 if rounds >= max_rounds:
                     raise ProtocolError("search_round_budget_exhausted")
-                queries = validate_queries(value, span_count, max_query_chars=max_query_chars)
+                queries = validate_queries(value, span_count, max_query_chars=max_query_chars, query_style=query_style)
                 payload, search_error = await _search_batch(search_client, queries)
             except QueryTooLong as exc:
                 queries = None
@@ -241,6 +247,8 @@ async def predict_async(
         raise ValueError("reasoning_effort must be low, medium, or high")
     if options.get("max_query_chars") is not None:
         validate_max_query_chars(options["max_query_chars"])
+    if options.get("query_style") is not None:
+        validate_query_style(options["query_style"])
     if workers < 1 or timeout < 0:
         raise ValueError("workers must be positive and timeout must be nonnegative")
     if len({r["extra_info"]["id"] for r in records}) != len(records):

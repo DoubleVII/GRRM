@@ -2,8 +2,8 @@
 
 import json
 
-from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUIDANCE, span_confidence, with_query_length
-from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, VERSION, validate_budget
+from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUIDANCE, span_confidence, with_query_guidance
+from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, DEFAULT_QUERY_STYLE, VERSION, validate_budget
 
 PROMPT_VERSION = VERSION + "-oss-native-query-repair"
 FORCE_SEARCH_PROMPT_VERSION = PROMPT_VERSION + "-mandatory-search"
@@ -20,10 +20,11 @@ FORCE_SEARCH_INSTRUCTIONS = TASK_INSTRUCTIONS.replace(
 
 
 def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True,
-                   include_confidence=False, force_search=False, max_query_chars=DEFAULT_MAX_QUERY_CHARS):
+                   include_confidence=False, force_search=False, max_query_chars=DEFAULT_MAX_QUERY_CHARS,
+                   query_style=DEFAULT_QUERY_STYLE):
     validate_budget(max_search_rounds)
     instructions = FORCE_SEARCH_INSTRUCTIONS if force_search and spans and max_search_rounds else TASK_INSTRUCTIONS
-    system = with_query_length(instructions, max_query_chars) + (
+    system = with_query_guidance(instructions, max_query_chars, query_style) + (
         "Use your native reasoning to assess uncertain meanings, evidence relevance, and the remaining "
         "search budget. Before searching, decide what evidence is needed. Call the actual native tool "
         "and wait for its response. When finished, return only a JSON object:\n"

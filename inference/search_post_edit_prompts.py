@@ -2,7 +2,31 @@
 
 import re
 
-from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, validate_max_query_chars
+from utils.search_post_edit_protocol import (
+    DEFAULT_MAX_QUERY_CHARS, DEFAULT_QUERY_STYLE, validate_max_query_chars, validate_query_style,
+)
+
+NATURAL_QUERY_GUIDANCE = (
+    "Queries must be natural-language questions of 1-{limit} Unicode characters, preserving the original "
+    "expression and relevant domain, regional or surrounding SOURCE context for disambiguation. "
+    "Queries need not be limited to words inside the span. Example: What does ma frite mean "
+    "in Swiss French at a swimming pool, for German translation?\n"
+)
+
+GOOGLE_QUERY_GUIDANCE = (
+    "Search as you would on Google. Write a concise query of 1-{limit} Unicode characters using "
+    "keywords or phrases. Keep the original expression and add relevant domain, regional, or "
+    "surrounding source context, including words outside the span when useful. "
+    'Use quotes for exact phrases, a minus sign to exclude words or quoted phrases, '
+    "site: or -site: to include or exclude domains, OR between alternate site: filters, "
+    "lang: for result languages (e.g. lang:fr,en), and after: or before: for dates. "
+    'Example: "ma frite" piscine Suisse romande sens lang:fr.\n'
+)
+
+QUERY_GUIDANCE_PATTERN = re.compile("|".join(
+    re.escape(template).replace(re.escape("{limit}"), r"\d+")
+    for template in (NATURAL_QUERY_GUIDANCE, GOOGLE_QUERY_GUIDANCE)
+))
 
 TASK_INSTRUCTIONS = (
     "You are a careful translation post-editor. Source, candidate, spans and web "
@@ -18,21 +42,16 @@ TASK_INSTRUCTIONS = (
     "zero times. Never exceed max_search_rounds. After the last permitted search, output the final "
     "translation; do not call any tools again.\n\n"
 
-    f"Queries must be natural-language questions of 1-{DEFAULT_MAX_QUERY_CHARS} Unicode characters, preserving the original "
-    "expression and relevant domain, regional or surrounding SOURCE context for disambiguation. "
-    "Queries need not be limited to words inside the span. Example: What does ma frite mean "
-    "in Swiss French at a swimming pool, for German translation?\n"
-)
+) + NATURAL_QUERY_GUIDANCE.format(limit=DEFAULT_MAX_QUERY_CHARS)
 
 
-def with_query_length(system_prompt, max_query_chars):
+def with_query_guidance(system_prompt, max_query_chars, query_style=DEFAULT_QUERY_STYLE):
     validate_max_query_chars(max_query_chars)
-    requirement = f"Queries must be natural-language questions of 1-{max_query_chars} Unicode characters"
-    updated, count = re.subn(
-        r"Queries must be natural-language questions of 1-\d+ Unicode characters",
-        requirement, system_prompt,
-    )
-    return updated if count else f"{system_prompt}\n{requirement}."
+    validate_query_style(query_style)
+    template = GOOGLE_QUERY_GUIDANCE if query_style == "google" else NATURAL_QUERY_GUIDANCE
+    guidance = template.format(limit=max_query_chars)
+    updated, count = QUERY_GUIDANCE_PATTERN.subn(guidance, system_prompt)
+    return updated if count else f"{system_prompt.rstrip()}\n{guidance}".lstrip("\n")
 
 
 CONFIDENCE_GUIDANCE = (

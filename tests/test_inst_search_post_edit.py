@@ -97,7 +97,7 @@ def test_filtering_and_reference_integrity():
 )
 def test_invalid_search_parameters(args):
     with pytest.raises(ProtocolError):
-        validate_queries(args, 2)
+        validate_queries(args, 2, query_style="natural")
 
 
 @pytest.mark.parametrize(

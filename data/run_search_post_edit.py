@@ -38,11 +38,17 @@ def main(input_file: str | None = None, output_path: str | None = None,
          max_tool_response_tokens: int = 8192, compress_url_and_score: bool = True,
          model_name: str | None = None, cache_dir: str | None = None,
          cache_namespace: str = "default", plan_only: bool = False,
-         include_confidence: bool = False, max_query_chars: int | None = None):
-    from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, evidence_config, validate_max_query_chars
+         include_confidence: bool = False, max_query_chars: int | None = None,
+         query_style: str | None = None):
+    """Run fitted post-editing. Query style defaults to Google for new inputs."""
+    from utils.search_post_edit_protocol import (
+        DEFAULT_MAX_QUERY_CHARS, DEFAULT_QUERY_STYLE, evidence_config, validate_max_query_chars, validate_query_style,
+    )
 
     if max_query_chars is not None:
         validate_max_query_chars(max_query_chars)
+    if query_style is not None:
+        validate_query_style(query_style)
     if max_response_chars is not None:
         raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
     evidence_config(dict(field_token_limits=field_token_limits,
@@ -111,6 +117,10 @@ def main(input_file: str | None = None, output_path: str | None = None,
                 extra['max_query_chars'] = max_query_chars
             else:
                 extra.setdefault('max_query_chars', DEFAULT_MAX_QUERY_CHARS)
+            if query_style is not None:
+                extra['query_style'] = query_style
+            else:
+                extra.setdefault('query_style', DEFAULT_QUERY_STYLE)
         output = target / file.parent.name / 'results.jsonl' if source.is_dir() else target
         jobs.append((records, previous, output))
     representatives, tasks = {}, {}

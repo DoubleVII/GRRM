@@ -47,12 +47,14 @@ def main(
     compress_url_and_score: bool = True,
     max_response_chars: int | None = None,
     max_query_chars: int | None = None,
+    query_style: str | None = None,
 ):
     """Run HTTP inference; omitted base_url starts and stops a local vLLM server.
 
     retry_failed_from reruns saved failures and merges results, preserving sampled budgets.
     confidence_threshold filters JSONL spans before empty-span and sample limits.
     max_query_chars overrides the saved query limit (200 Unicode characters for new records).
+    query_style selects google (default for new records) or natural.
     randomize_search_rounds samples each budget from [1, max_search_rounds] using seed.
     vllm_kwargs configures the managed server. serve_port=0 selects a free port.
     serve_startup_timeout limits startup; serve_log_path defaults to output_path + '.serve.log'.
@@ -68,10 +70,12 @@ def main(
     from utils.jsonl import iter_jsonl_objects as load_annotation_file, write_jsonl
     from utils.hard_protocol import normalize_bool
 
-    from utils.search_post_edit_protocol import evidence_config, validate_max_query_chars
+    from utils.search_post_edit_protocol import evidence_config, validate_max_query_chars, validate_query_style
 
     if max_query_chars is not None:
         validate_max_query_chars(max_query_chars)
+    if query_style is not None:
+        validate_query_style(query_style)
     if max_response_chars is not None:
         raise ValueError("max_response_chars was removed; use field_token_limits and max_tool_response_tokens")
     evidence_config(dict(field_token_limits=field_token_limits,
@@ -155,6 +159,7 @@ def main(
             top_p=top_p,
             enable_thinking=normalize_bool(enable_thinking),
             max_query_chars=max_query_chars,
+            query_style=query_style,
         )
     if previous is not None:
         result = merge_retried_results(previous, result)

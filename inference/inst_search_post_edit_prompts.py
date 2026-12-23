@@ -2,9 +2,9 @@
 
 import json
 
-from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, VERSION, validate_budget
+from utils.search_post_edit_protocol import DEFAULT_MAX_QUERY_CHARS, DEFAULT_QUERY_STYLE, VERSION, validate_budget
 
-from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUIDANCE, span_confidence, with_query_length
+from inference.search_post_edit_prompts import TASK_INSTRUCTIONS, CONFIDENCE_GUIDANCE, span_confidence, with_query_guidance
 
 SYSTEM_PROMPT = TASK_INSTRUCTIONS + (
     "You are an instruct model: explicitly analyze before acting. Every assistant turn MUST "
@@ -27,8 +27,9 @@ EXPLANATION_GUIDANCE = (
 )
 
 
-def build_system_prompt(*, include_explanation=True, max_query_chars=DEFAULT_MAX_QUERY_CHARS):
-    prompt = with_query_length(SYSTEM_PROMPT, max_query_chars)
+def build_system_prompt(*, include_explanation=True, max_query_chars=DEFAULT_MAX_QUERY_CHARS,
+                        query_style=DEFAULT_QUERY_STYLE):
+    prompt = with_query_guidance(SYSTEM_PROMPT, max_query_chars, query_style)
     if include_explanation:
         return prompt.replace(
             "errors, not proven errors.", "errors, not proven errors." + EXPLANATION_GUIDANCE
@@ -37,7 +38,8 @@ def build_system_prompt(*, include_explanation=True, max_query_chars=DEFAULT_MAX
 
 
 def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True, include_confidence=False,
-                   max_query_chars=DEFAULT_MAX_QUERY_CHARS):
+                   max_query_chars=DEFAULT_MAX_QUERY_CHARS,
+                   query_style=DEFAULT_QUERY_STYLE):
     validate_budget(max_search_rounds)
     visible = []
     for index, span in enumerate(spans):
@@ -50,7 +52,8 @@ def build_messages(item, spans, *, max_search_rounds=2, include_explanation=True
     data = {key: item[key] for key in ("src_text", "candidate", "src_lang", "trg_lang")}
     data.update(spans=visible, max_search_rounds=max_search_rounds)
     return [
-        {"role": "system", "content": build_system_prompt(include_explanation=include_explanation, max_query_chars=max_query_chars)
+        {"role": "system", "content": build_system_prompt(include_explanation=include_explanation, max_query_chars=max_query_chars,
+                                                      query_style=query_style)
          + (CONFIDENCE_GUIDANCE if include_confidence else "")},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False, allow_nan=False)},
     ]

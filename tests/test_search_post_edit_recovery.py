@@ -149,5 +149,8 @@ def test_cache_key_tracks_evidence_policy_and_tokenizer():
                     {'max_tool_response_tokens': 4096}, {'tokenizer_path': 'other'}):
         changed = generation_config('model', **kwargs, **options)
         assert post_edit_task(prepared_record(), changed)[0] != key
+    natural = prepared_record()
+    natural['extra_info']['query_style'] = 'natural'
+    assert post_edit_task(natural, baseline)[0] != key
     with pytest.raises(ValueError, match='removed'):
         generation_config('model', **kwargs, max_response_chars=24000)

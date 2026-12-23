@@ -21,11 +21,11 @@ def prepared_record(rounds=2):
     return build_records([row], max_search_rounds=rounds)[0][0]
 
 
-def tool_call(span_id=0):
+def tool_call(span_id=0, query="What does beta mean in this context?"):
     return dict(role="assistant", content=None, reasoning="Check the uncertain term.", tool_calls=[{
         "id": "call_1", "type": "function", "function": {
             "name": "translation_search_batch", "arguments": json.dumps({"queries": [
-                {"span_id": span_id, "query": "What does beta mean in this context?"}]}),
+                {"span_id": span_id, "query": query}]}),
         },
     }])
 
@@ -33,7 +33,8 @@ def tool_call(span_id=0):
 @pytest.mark.parametrize("rounds", [0, 1, 2, 5])
 def test_oss_native_rounds_sampling_and_reasoning(monkeypatch, rounds):
     requests, searches = [], []
-    replies = [tool_call() for _ in range(rounds)] + [dict(
+    query = '"beta decay" site:example.com OR site:example.org -site:forum.example.org lang:en after:2020 before:2026'
+    replies = [tool_call(query=query) for _ in range(rounds)] + [dict(
         role="assistant", content='{"translation":"done"}', reasoning="Evidence assessed.",
     )]
     client_class = httpx.AsyncClient
@@ -57,9 +58,12 @@ def test_oss_native_rounds_sampling_and_reasoning(monkeypatch, rounds):
     assert result["status"] == "ok" and result["translation"] == "done"
     assert result["search_rounds"] == result["search_calls"] == len(searches) == rounds
     assert source == original
+    assert result["extra_info"]["query_style"] == "google"
+    assert all(batch["queries"][0]["query"] == query for batch in searches)
     for request in requests:
         assert request["reasoning_effort"] == "high" and request["temperature"] == 0.6
         assert "chat_template_kwargs" not in request
+        assert "Search as you would on Google" in request["messages"][0]["content"]
         assert "# Analysis" not in request["messages"][0]["content"]
         assert "# Final JSON" not in request["messages"][0]["content"]
     assert "REFERENCE_SENTINEL" not in json.dumps(requests)
@@ -104,7 +108,7 @@ def test_oss_force_search_prompt(rounds, has_spans):
     assert ("Search is mandatory." in system) is enabled
     assert ("without searching" in system) is not enabled
     assert ("You may search zero times." in system) is not enabled
-    assert "Queries must be natural-language questions" in system
+    assert "Search as you would on Google" in system
     assert forced["extra_info"]["prompt_version"] == (FORCE_SEARCH_PROMPT_VERSION if enabled else PROMPT_VERSION)
     assert forced["prompt"][1] == default["prompt"][1]
     assert prepare_records([forced]) == [forced]
@@ -151,10 +155,13 @@ def test_oss_data_entry_point_converts_inst_parquet(tmp_path, monkeypatch, force
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client_class(
         **kw, transport=httpx.MockTransport(reply),
     ))
-    result = main(str(source), str(output), "oss", base_url="http://model/v1", force_search=force_search)
+    result = main(str(source), str(output), "oss", base_url="http://model/v1", force_search=force_search,
+                  query_style="natural")
     assert json.loads(output.read_text())["translation"] == result[0]["translation"] == "done"
     assert "# Analysis" not in requests[0]["messages"][0]["content"]
     assert ("Search is mandatory." in requests[0]["messages"][0]["content"]) is force_search
+    assert "Queries must be natural-language questions" in requests[0]["messages"][0]["content"]
+    assert result[0]["extra_info"]["query_style"] == "natural"
     assert result[0]["extra_info"]["force_search"] is force_search
     assert result[0]["extra_info"]["prompt_version"] == (
         FORCE_SEARCH_PROMPT_VERSION if force_search else PROMPT_VERSION

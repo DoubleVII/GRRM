@@ -13,7 +13,8 @@ from copy import deepcopy
 from inference.inst_search_post_edit_prompts import PROMPT_VERSION, build_messages
 from utils.candidate_error_protocol import SOURCE_KEYS, identity, locate, validate
 from utils.search_post_edit_protocol import (
-    DEFAULT_MAX_QUERY_CHARS, query_tool_schema, resolve_format, validate_budget, validate_max_query_chars,
+    DEFAULT_MAX_QUERY_CHARS, DEFAULT_QUERY_STYLE, query_tool_schema, resolve_format,
+    validate_budget, validate_max_query_chars, validate_query_style,
 )
 
 
@@ -70,8 +71,10 @@ def build_records(
     input_type="prediction",
     severity="major",
     max_query_chars=DEFAULT_MAX_QUERY_CHARS,
+    query_style=DEFAULT_QUERY_STYLE,
 ):
     validate_max_query_chars(max_query_chars)
+    validate_query_style(query_style)
     if type(include_confidence) is not bool:
         raise ValueError("include_confidence must be a boolean")
     if type(samples_per_candidate) is not int or samples_per_candidate < 0:
@@ -225,7 +228,7 @@ def build_records(
             budget = budget_rng.randint(1, max_search_rounds) if budget_rng is not None else max_search_rounds
             messages = builder(
                 item, spans, max_search_rounds=budget, include_explanation=include_explanation,
-                include_confidence=include_confidence, max_query_chars=max_query_chars,
+                include_confidence=include_confidence, max_query_chars=max_query_chars, query_style=query_style,
             )
             token_count = None
             if max_prompt_length:
@@ -262,6 +265,7 @@ def build_records(
                 span_count_before_filter=len(result["spans"]),
                 max_search_rounds=budget,
                 max_query_chars=max_query_chars,
+                query_style=query_style,
                 include_explanation=include_explanation,
                 include_confidence=include_confidence,
                 item_metadata=json.dumps(item, ensure_ascii=False, allow_nan=False),
@@ -366,6 +370,7 @@ def records_from_failed_results(results, *, backend="inst"):
         if result["status"] == "ok":
             continue
         extra = deepcopy(result["extra_info"])
+        extra.setdefault("query_style", "natural")
         if extra["id"] != key:
             raise ValueError(f"Saved result identity mismatch for {key}")
         spans = extra["spans"]
@@ -376,7 +381,8 @@ def records_from_failed_results(results, *, backend="inst"):
         messages = builder(extra, spans, max_search_rounds=extra["max_search_rounds"],
                            include_explanation=normalize_bool(extra.get("include_explanation", False)),
                            include_confidence=normalize_bool(extra.get("include_confidence", False)),
-                           max_query_chars=extra.get("max_query_chars", DEFAULT_MAX_QUERY_CHARS))
+                           max_query_chars=extra.get("max_query_chars", DEFAULT_MAX_QUERY_CHARS),
+                           query_style=extra["query_style"])
         records.append(dict(prompt=messages, extra_info=extra))
     return records
 

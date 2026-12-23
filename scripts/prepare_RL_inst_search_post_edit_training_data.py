@@ -95,6 +95,7 @@ def _prepare(
             **(dict(input_type=input_type, severity=severity) if input_type != "prediction" else {}),
             samples_per_candidate=samples_per_candidate,
             include_confidence=normalize_bool(include_confidence),
+            query_style="natural",  # The verl rollout tool currently rejects search operators.
         )
         print(
             json.dumps(

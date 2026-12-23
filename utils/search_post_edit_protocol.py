@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 VERSION = "search-post-edit-v3"
 TOOL_NAME = "translation_search_batch"
 DEFAULT_MAX_QUERY_CHARS = 200
+DEFAULT_QUERY_STYLE = "google"
 TOOL_SCHEMA = {
     "type": "function",
     "function": {
@@ -58,6 +59,12 @@ def validate_max_query_chars(value):
     return value
 
 
+def validate_query_style(value):
+    if value not in ("google", "natural"):
+        raise ValueError("query_style must be 'google' or 'natural'")
+    return value
+
+
 def query_tool_schema(span_count, max_query_chars=DEFAULT_MAX_QUERY_CHARS):
     validate_max_query_chars(max_query_chars)
     schema = copy.deepcopy(TOOL_SCHEMA)
@@ -91,8 +98,10 @@ def validate_budget(max_rounds):
         raise ProtocolError("max_search_rounds_must_be_nonnegative_integer")
 
 
-def validate_queries(arguments, span_count, *, max_query_chars=DEFAULT_MAX_QUERY_CHARS):
+def validate_queries(arguments, span_count, *, max_query_chars=DEFAULT_MAX_QUERY_CHARS,
+                     query_style=DEFAULT_QUERY_STYLE):
     validate_max_query_chars(max_query_chars)
+    validate_query_style(query_style)
     if not isinstance(arguments, dict) or set(arguments) != {"queries"}:
         raise ProtocolError("invalid_batch_parameters")
     queries = arguments["queries"]
@@ -100,6 +109,7 @@ def validate_queries(arguments, span_count, *, max_query_chars=DEFAULT_MAX_QUERY
         raise ProtocolError("query_count_exceeds_spans_or_empty")
     normalized, seen = [], set()
     violations = []
+    disallowed = "site|lang|ori_question|after|before" if query_style == "natural" else "ori_question"
     for index, query in enumerate(queries):
         if (
             not isinstance(query, dict)
@@ -114,7 +124,7 @@ def validate_queries(arguments, span_count, *, max_query_chars=DEFAULT_MAX_QUERY
             raise ProtocolError("invalid_query_length")
         if len(text) > max_query_chars:
             violations.append(dict(query_index=index, span_id=sid, query_chars=len(text)))
-        if re.search(r"(?:^|\s)-?(?:site|lang|ori_question|after|before):", text, re.I):
+        if re.search(rf"(?:^|\s)-?(?:{disallowed}):", text, re.I):
             raise ProtocolError("query_contains_search_operator")
         if type(content) is not bool:
             raise ProtocolError("need_content_must_be_boolean")
